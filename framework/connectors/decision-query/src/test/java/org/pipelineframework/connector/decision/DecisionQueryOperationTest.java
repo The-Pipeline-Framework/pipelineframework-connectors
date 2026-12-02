@@ -41,7 +41,9 @@ final class DecisionQueryOperationTest {
     void completionCarriesInputFieldsAndPlacesTheDecisionResult() {
         DecisionResult result = new DecisionResult(List.of());
         var projection = new DecisionProjection(
-            tools.jackson.databind.json.JsonMapper.builder().build(),
+            tools.jackson.databind.json.JsonMapper.builder()
+                .enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .build(),
             Output.class,
             new DecisionCompletionConfiguration("result", Map.of("id", "id")));
 
@@ -51,6 +53,22 @@ final class DecisionQueryOperationTest {
         assertEquals("invoice-1", output.id());
     }
 
+    @Test
+    void completionRejectsIncompatibleDecisionResultProjection() {
+        DecisionResult result = new DecisionResult(List.of());
+        var projection = new DecisionProjection(
+            tools.jackson.databind.json.JsonMapper.builder()
+                .enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .build(),
+            IncompatibleOutput.class,
+            new DecisionCompletionConfiguration("result", Map.of("id", "id")));
+
+        assertThrows(tools.jackson.databind.exc.UnrecognizedPropertyException.class,
+            () -> projection.materialize(new Input("invoice-1"), result));
+    }
+
     record Input(String id) {}
     record Output(String id, DecisionResult result) {}
+    record IncompatibleResult(String unrelated) {}
+    record IncompatibleOutput(String id, IncompatibleResult result) {}
 }
