@@ -8,7 +8,7 @@
     <description>SmallRye dynamic-client adapter for the portable GraphQL Connector contract.</description>
     <dependencies>
         <dependency><groupId>org.pipelineframework</groupId><artifactId>graphql-connector</artifactId><version>${project.version}</version></dependency>
-        <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
+        <dependency><groupId>tools.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
         <dependency><groupId>io.quarkus</groupId><artifactId>quarkus-smallrye-graphql-client</artifactId></dependency>
         <dependency><groupId>com.graphql-java</groupId><artifactId>graphql-java</artifactId></dependency>
         <dependency><groupId>io.quarkus</groupId><artifactId>quarkus-arc</artifactId></dependency>

@@ -12,7 +12,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import io.smallrye.mutiny.Uni;
-import io.vertx.mutiny.pgclient.PgPool;
+import io.vertx.mutiny.sqlclient.Pool;
 import io.vertx.mutiny.sqlclient.Row;
 import io.vertx.mutiny.sqlclient.RowSet;
 import io.vertx.mutiny.sqlclient.SqlClient;
@@ -52,7 +52,7 @@ public final class PgVectorConnector implements ConnectorProvider<PgVectorProvid
     private static final ConnectorConfigSchema<PgVectorProviderConfiguration> PROVIDER_CONFIGURATION =
         ConnectorConfigSchema.record(PgVectorProviderConfiguration.class, "vector.store.pgvector.provider", 1);
 
-    private final Supplier<PgPool> poolSupplier;
+    private final Supplier<Pool> poolSupplier;
     private final RuntimeSettings runtimeSettings;
     private final UpsertOperation upsert = new UpsertOperation();
     private final SearchOperation search = new SearchOperation();
@@ -66,7 +66,7 @@ public final class PgVectorConnector implements ConnectorProvider<PgVectorProvid
     }
 
     @Inject
-    PgVectorConnector(Instance<PgPool> pools, PgVectorRuntimeConfiguration configuration) {
+    PgVectorConnector(Instance<Pool> pools, PgVectorRuntimeConfiguration configuration) {
         Objects.requireNonNull(pools, "pgvector reactive pool handle must not be null");
         this.poolSupplier = () -> {
             if (!pools.isResolvable()) {
@@ -78,7 +78,7 @@ public final class PgVectorConnector implements ConnectorProvider<PgVectorProvid
             configuration.schema(), configuration.table(), configuration.commandTable());
     }
 
-    PgVectorConnector(PgPool pool, RuntimeSettings runtimeSettings) {
+    PgVectorConnector(Pool pool, RuntimeSettings runtimeSettings) {
         this.poolSupplier = () -> Objects.requireNonNull(pool, "pgvector reactive pool must not be null");
         this.runtimeSettings = runtimeSettings;
     }
@@ -112,7 +112,7 @@ public final class PgVectorConnector implements ConnectorProvider<PgVectorProvid
         return CompletableFuture.completedStage(null);
     }
 
-    private PgPool pool() {
+    private Pool pool() {
         return Objects.requireNonNull(poolSupplier.get(), "pgvector reactive pool supplier returned null");
     }
 
@@ -361,7 +361,7 @@ public final class PgVectorConnector implements ConnectorProvider<PgVectorProvid
     }
 
     private record ActiveBinding(
-        PgPool pool,
+        Pool pool,
         int dimensions,
         String vectorTable,
         String commandTable

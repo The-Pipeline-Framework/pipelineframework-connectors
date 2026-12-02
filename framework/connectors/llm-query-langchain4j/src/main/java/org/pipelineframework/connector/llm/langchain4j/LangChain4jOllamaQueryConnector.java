@@ -11,7 +11,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.SystemMessage;
@@ -298,13 +298,13 @@ public final class LangChain4jOllamaQueryConnector extends LlmQueryConnectorProv
                 try {
                     var schema = PipelineJson.mapper().readTree(tool.inputSchemaJson());
                     var required = schema.path("required");
-                    return "object".equals(schema.path("type").asText())
+                    return "object".equals(schema.path("type").asString())
                         && schema.path("additionalProperties").isBoolean()
                         && !schema.path("additionalProperties").asBoolean()
                         && schema.path("properties").size() == 1
-                        && "string".equals(schema.path("properties").path("text").path("type").asText())
+                        && "string".equals(schema.path("properties").path("text").path("type").asString())
                         && required.isArray() && required.size() == 1
-                        && "text".equals(required.get(0).asText());
+                        && "text".equals(required.get(0).asString());
                 } catch (Exception invalidSchema) {
                     return false;
                 }

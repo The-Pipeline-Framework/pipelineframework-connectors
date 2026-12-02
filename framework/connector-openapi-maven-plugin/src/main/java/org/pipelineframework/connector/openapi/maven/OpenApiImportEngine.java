@@ -9,10 +9,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.swagger.v3.core.util.Json;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
@@ -60,7 +60,15 @@ final class OpenApiImportEngine {
     static final String PIN_PATH = "META-INF/pipeline/http-operations.json";
     static final String PROVENANCE_PATH = "META-INF/pipeline/connector-operation-provenance.json";
     private static final ConnectorProviderId PROVIDER_ID = ConnectorProviderId.of("http.client");
-    private static final ObjectMapper JSON = Json.mapper();
+    private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
+
+    private static JsonNode swaggerToJsonNode(Object value) {
+        try {
+            return JSON.readTree(Json.mapper().writeValueAsString(value));
+        } catch (Exception failure) {
+            throw new IllegalStateException("Unable to serialize OpenAPI model element", failure);
+        }
+    }
 
     ImportedArtifacts importContract(AbstractOpenApiImportMojo.LoadedImport loaded) {
         OpenApiImportConfiguration configuration = loaded.configuration();
@@ -189,7 +197,7 @@ final class OpenApiImportEngine {
         source.put("name", name);
         source.put("expression", expression);
         source.put("closure", closure.digest());
-        source.set("operation", JSON.valueToTree(operation));
+        source.set("operation", swaggerToJsonNode(operation));
         return List.of(new org.pipelineframework.connector.http.HttpCallbackPin(
             text(selected.callback, "callback capability identity"), selection.operation, selection.version,
             callbackTarget(expression, request), "POST", mediaType, schema,
@@ -462,7 +470,7 @@ final class OpenApiImportEngine {
             imported.put("acquiredClosureSha256", closure.acquiredClosureDigest());
         }
         imported.put("serverHintFingerprint", HttpPinnedJson.sha256(HttpPinnedJson.canonicalize(
-            JSON.valueToTree(Optional.ofNullable(contract.getServers()).orElse(List.of())))));
+            swaggerToJsonNode(Optional.ofNullable(contract.getServers()).orElse(List.of())))));
         ArrayNode operations = imported.putArray("operations");
         Map<String, OpenApiImportConfiguration.OperationSelection> byIdentity = new LinkedHashMap<>();
         selections.forEach(value -> byIdentity.put(kind(value.kind).value() + ":" + value.operation
@@ -499,7 +507,7 @@ final class OpenApiImportEngine {
                 .map(values -> values.get(PathItem.HttpMethod.valueOf(pin.method())))
                 .orElseThrow();
             operation.put("vendorExtensionsFingerprint", HttpPinnedJson.sha256(HttpPinnedJson.canonicalize(
-                JSON.valueToTree(Optional.ofNullable(sourceOperation.getExtensions()).orElse(Map.of())))));
+                swaggerToJsonNode(Optional.ofNullable(sourceOperation.getExtensions()).orElse(Map.of())))));
             operation.put("httpOperationPinFingerprint", pin.operationFingerprint());
             if (!pin.callbacks().isEmpty()) {
                 ArrayNode callbacks = operation.putArray("callbacks");
@@ -535,7 +543,7 @@ final class OpenApiImportEngine {
 
     private static JsonNode schema(Schema<?> schema, String subject) {
         if (schema == null) throw new IllegalArgumentException("OpenAPI " + subject + " requires a schema");
-        JsonNode result = JSON.valueToTree(schema);
+        JsonNode result = swaggerToJsonNode(schema);
         if (result == null || !result.isObject()) throw new IllegalArgumentException("OpenAPI " + subject + " schema is invalid");
         ObjectNode normalized = (ObjectNode) normalizeSchema(result);
         restoreSchemaTypes(normalized, schema);
@@ -586,19 +594,19 @@ final class OpenApiImportEngine {
         }
         if (!value.isObject()) return value.deepCopy();
         ObjectNode result = JSON.createObjectNode();
-        value.fields().forEachRemaining(entry -> {
+        value.properties().forEach(entry -> {
             if (!"types".equals(entry.getKey()) && !entry.getValue().isNull()) {
                 result.set(entry.getKey(), normalizeSchema(entry.getValue()));
             }
         });
         if (!result.has("type") && value.path("types").isArray()) {
             if (value.path("types").size() == 1) {
-                result.put("type", value.path("types").get(0).asText());
+                result.put("type", value.path("types").get(0).asString());
             } else {
                 result.set("type", value.path("types").deepCopy());
             }
         }
-        if (result.path("nullable").asBoolean(false) && result.path("type").isTextual()) {
+        if (result.path("nullable").asBoolean(false) && result.path("type").isString()) {
             ArrayNode types = JSON.createArrayNode();
             types.add(result.path("type").textValue());
             types.add("null");

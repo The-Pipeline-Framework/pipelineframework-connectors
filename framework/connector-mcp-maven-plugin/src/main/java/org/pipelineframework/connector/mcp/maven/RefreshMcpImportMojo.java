@@ -14,14 +14,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.pipelineframework.connector.mcp.McpInputSelection;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
 import io.modelcontextprotocol.client.transport.ServerParameters;
 import io.modelcontextprotocol.client.transport.StdioClientTransport;
-import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.spec.McpClientTransport;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.maven.plugin.AbstractMojo;
@@ -55,7 +55,7 @@ import org.pipelineframework.connector.mcp.McpJsonSchema;
 public final class RefreshMcpImportMojo extends AbstractMojo {
     private static final ConnectorProviderId PROVIDER_ID = ConnectorProviderId.of("mcp.client");
     private static final String PIN_PATH = "META-INF/pipeline/mcp-tools.json";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Parameter(defaultValue = "${project.basedir}/src/main/resources", required = true)
     private File outputDirectory;

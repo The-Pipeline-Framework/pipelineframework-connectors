@@ -41,7 +41,7 @@ final class DecisionQueryOperationTest {
     void completionCarriesInputFieldsAndPlacesTheDecisionResult() {
         DecisionResult result = new DecisionResult(List.of());
         var projection = new DecisionProjection(
-            new com.fasterxml.jackson.databind.ObjectMapper(),
+            tools.jackson.databind.json.JsonMapper.builder().build(),
             Output.class,
             new DecisionCompletionConfiguration("result", Map.of("id", "id")));
 

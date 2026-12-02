@@ -14,8 +14,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 /** Strict reader/writer for compiler-resolved HTTP operation representation bindings. */
 public final class HttpOperationBindingCatalog {
@@ -98,14 +98,14 @@ public final class HttpOperationBindingCatalog {
             throw new IllegalArgumentException("unsupported HTTP operation binding catalogue");
         }
         Set<String> rootFields = Set.of("schemaVersion", "bindings");
-        root.fieldNames().forEachRemaining(field -> {
+        root.propertyNames().forEach(field -> {
             if (!rootFields.contains(field)) throw new IllegalArgumentException("unknown HTTP binding field '" + field + "'");
         });
         List<HttpOperationRepresentationBinding> values = new ArrayList<>();
         root.path("bindings").forEach(node -> {
             Set<String> allowed = Set.of("mappingKey", "mode", "representationType", "mapperType", "mappingFingerprint");
             if (!node.isObject()) throw new IllegalArgumentException("HTTP representation binding must be an object");
-            node.fieldNames().forEachRemaining(field -> {
+            node.propertyNames().forEach(field -> {
                 if (!allowed.contains(field)) throw new IllegalArgumentException("unknown HTTP representation binding field '" + field + "'");
             });
             values.add(new HttpOperationRepresentationBinding(required(node, "mappingKey"),
@@ -117,7 +117,7 @@ public final class HttpOperationBindingCatalog {
 
     private static String required(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        if (!value.isTextual() || value.textValue().isBlank()) {
+        if (!value.isString() || value.textValue().isBlank()) {
             throw new IllegalArgumentException("HTTP representation binding field '" + field + "' must be text");
         }
         return value.textValue();

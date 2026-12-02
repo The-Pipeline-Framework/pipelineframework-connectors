@@ -8,7 +8,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.ServiceLoader;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.pipelineframework.config.template.PipelineTemplateTypeDefinition;
 import org.pipelineframework.connector.CommandExecutionPosture;
@@ -17,7 +17,7 @@ import org.pipelineframework.connector.QueryCacheability;
 import org.pipelineframework.protocol.ProtocolTypeContributor;
 
 class GraphQlContractTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
 
     @Test void ownsNominalCanonicalJsonAndOperationContracts() {
         var json = new GraphQlVariablesJson(" { \"z\": 1, \"a\": {\"b\": true} } ");

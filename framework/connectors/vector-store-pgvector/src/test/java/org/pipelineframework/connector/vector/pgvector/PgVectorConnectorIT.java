@@ -6,7 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.sql.DriverManager;
 import java.util.List;
 import java.util.Optional;
-import io.vertx.mutiny.pgclient.PgPool;
+import io.vertx.mutiny.pgclient.PgBuilder;
+import io.vertx.mutiny.sqlclient.Pool;
 import io.vertx.pgclient.PgConnectOptions;
 import io.vertx.sqlclient.PoolOptions;
 import org.junit.jupiter.api.AfterAll;
@@ -30,7 +31,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class PgVectorConnectorIT {
     private static final PostgreSQLContainer POSTGRES =
         new PostgreSQLContainer("pgvector/pgvector:pg17");
-    private static PgPool pool;
+    private static Pool pool;
 
     @BeforeAll static void startDatabase() throws Exception {
         POSTGRES.start();
@@ -40,12 +41,14 @@ class PgVectorConnectorIT {
             statement.execute("CREATE TABLE rag_vectors (item_id text PRIMARY KEY, content text NOT NULL, embedding vector(3) NOT NULL, updated_command_id text NOT NULL)");
             statement.execute("CREATE TABLE rag_vector_commands (command_id text PRIMARY KEY, request_fingerprint text NOT NULL, item_id text NOT NULL)");
         }
-        pool = PgPool.pool(new PgConnectOptions()
-            .setHost(POSTGRES.getHost())
-            .setPort(POSTGRES.getFirstMappedPort())
-            .setDatabase(POSTGRES.getDatabaseName())
-            .setUser(POSTGRES.getUsername())
-            .setPassword(POSTGRES.getPassword()), new PoolOptions().setMaxSize(4));
+        pool = PgBuilder.pool(builder -> builder
+            .connectingTo(new PgConnectOptions()
+                .setHost(POSTGRES.getHost())
+                .setPort(POSTGRES.getFirstMappedPort())
+                .setDatabase(POSTGRES.getDatabaseName())
+                .setUser(POSTGRES.getUsername())
+                .setPassword(POSTGRES.getPassword()))
+            .with(new PoolOptions().setMaxSize(4)));
     }
 
     @AfterAll static void stopDatabase() {

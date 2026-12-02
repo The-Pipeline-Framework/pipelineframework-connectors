@@ -4,15 +4,14 @@ import java.sql.SQLException;
 import java.util.Objects;
 import java.util.Optional;
 import javax.sql.DataSource;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
+import tools.jackson.databind.ObjectMapper;
 
 /** Provisional host storage implementation; SQL runs only on the host's blocking executor. */
 public final class JdbcConnectionStore {
     private final DataSource dataSource;
     private final ConnectionEncryption encryption;
     private final String registration;
-    private final ObjectMapper json = new ObjectMapper().registerModule(new Jdk8Module());
+    private final ObjectMapper json = tools.jackson.databind.json.JsonMapper.builder().build();
     private record Stored(int schemaVersion, ConnectionState state) { }
 
     /** registration must identify the actual OAuth client ID and issuer, consistently across all hosts. */
@@ -52,7 +51,7 @@ public final class JdbcConnectionStore {
                 if (state.revision() != revision) { throw new ConnectionFailure(ConnectionFailure.Reason.STORAGE); }
                 return Optional.of(state);
             }
-        } catch (SQLException | java.io.IOException failure) {
+        } catch (SQLException | tools.jackson.core.JacksonException failure) {
             throw new ConnectionFailure(ConnectionFailure.Reason.STORAGE);
         }
     }
@@ -91,7 +90,7 @@ public final class JdbcConnectionStore {
                 connection.rollback();
                 if ("23505".equals(failure.getSQLState())) { return false; }
                 throw failure;
-            } catch (java.io.IOException | RuntimeException failure) {
+            } catch (RuntimeException failure) {
                 connection.rollback();
                 throw new ConnectionFailure(ConnectionFailure.Reason.STORAGE);
             } finally {

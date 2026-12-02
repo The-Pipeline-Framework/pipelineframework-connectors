@@ -1,6 +1,6 @@
 package org.pipelineframework.host.oidc;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.quarkus.test.common.QuarkusTestResourceLifecycleManager;
@@ -37,7 +37,7 @@ public class OidcFixture implements QuarkusTestResourceLifecycleManager {
     protected static final java.util.concurrent.atomic.AtomicBoolean claimsChallenge = new java.util.concurrent.atomic.AtomicBoolean();
     static final java.util.concurrent.atomic.AtomicReference<Optional<java.util.concurrent.CountDownLatch>> refreshEntered = new java.util.concurrent.atomic.AtomicReference<>(Optional.empty());
     static final java.util.concurrent.atomic.AtomicReference<Optional<java.util.concurrent.CountDownLatch>> refreshRelease = new java.util.concurrent.atomic.AtomicReference<>(Optional.empty());
-    private final ObjectMapper json = new ObjectMapper();
+    private final ObjectMapper json = tools.jackson.databind.json.JsonMapper.builder().build();
     private final Map<String, Map<String, String>> codes = new ConcurrentHashMap<>();
     private Optional<HttpServer> server = Optional.empty();
     private final java.util.concurrent.ExecutorService requests = java.util.concurrent.Executors.newCachedThreadPool();

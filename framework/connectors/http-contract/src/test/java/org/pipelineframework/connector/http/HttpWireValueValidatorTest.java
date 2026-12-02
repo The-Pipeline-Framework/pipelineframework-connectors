@@ -47,7 +47,7 @@ class HttpWireValueValidatorTest {
 
         assertDoesNotThrow(() -> HttpWireValueValidator.validate(HttpPinnedJson.parse("\"alpha\""), patterned));
         assertDoesNotThrow(() -> HttpWireValueValidator.validate(HttpPinnedJson.parse("\"beta\""), patterned));
-        ((com.fasterxml.jackson.databind.node.ObjectNode) patterned.node()).put("pattern", "broken");
+        ((tools.jackson.databind.node.ObjectNode) patterned.node()).put("pattern", "broken");
         assertDoesNotThrow(() -> HttpWireValueValidator.validate(HttpPinnedJson.parse("\"gamma\""), patterned));
         assertThrows(IllegalArgumentException.class,
             () -> new HttpWireSchema("{\"type\":\"string\",\"pattern\":\"[\"}"));

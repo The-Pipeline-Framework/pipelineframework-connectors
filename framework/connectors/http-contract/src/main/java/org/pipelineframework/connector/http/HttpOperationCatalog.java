@@ -14,8 +14,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import org.pipelineframework.connector.CommandMachineConfirmation;
 import org.pipelineframework.connector.ConnectorOperationKind;
 
@@ -237,14 +237,14 @@ public final class HttpOperationCatalog {
 
     private static void fields(JsonNode node, Set<String> allowed, String subject) {
         if (!node.isObject()) throw new IllegalArgumentException(subject + " must be an object");
-        node.fieldNames().forEachRemaining(field -> {
+        node.propertyNames().forEach(field -> {
             if (!allowed.contains(field)) throw new IllegalArgumentException(subject + " contains unknown field '" + field + "'");
         });
     }
 
     private static String requiredText(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        if (!value.isTextual() || value.textValue().isBlank()) {
+        if (!value.isString() || value.textValue().isBlank()) {
             throw new IllegalArgumentException("HTTP pin field '" + field + "' must be a non-blank string");
         }
         return value.textValue();
@@ -269,7 +269,7 @@ public final class HttpOperationCatalog {
     }
 
     private static String text(JsonNode node, String subject) {
-        if (!node.isTextual() || node.textValue().isBlank()) {
+        if (!node.isString() || node.textValue().isBlank()) {
             throw new IllegalArgumentException(subject + " must be a non-blank string");
         }
         return node.textValue();
@@ -279,7 +279,7 @@ public final class HttpOperationCatalog {
         try {
             return Enum.valueOf(type, requiredText(node, field));
         } catch (IllegalArgumentException failure) {
-            throw new IllegalArgumentException("unsupported HTTP pin " + field + ": " + node.path(field).asText(), failure);
+            throw new IllegalArgumentException("unsupported HTTP pin " + field + ": " + node.path(field).asString(), failure);
         }
     }
 

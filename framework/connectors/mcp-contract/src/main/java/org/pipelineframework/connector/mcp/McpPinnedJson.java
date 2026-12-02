@@ -6,26 +6,29 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.StreamReadConstraints;
-import com.fasterxml.jackson.core.StreamReadFeature;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 /** Deterministic JSON for private MCP pins. Does not resolve references or perform I/O. */
 public final class McpPinnedJson {
     public static final int MAX_BYTES = 1_048_576;
     public static final int MAX_DEPTH = 64;
     private static final int MAX_NODES = 20_000;
-    private static final ObjectMapper JSON = new ObjectMapper(JsonFactory.builder()
-        .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-        .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(MAX_DEPTH)
-            .maxStringLength(MAX_BYTES).maxNumberLength(4096).build()).build())
+    private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(MAX_DEPTH)
+                .maxStringLength(MAX_BYTES).maxNumberLength(4096).build()).build())
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
         .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
-        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        .build();
 
     private McpPinnedJson() { }
 
@@ -39,7 +42,7 @@ public final class McpPinnedJson {
                 throw new IllegalArgumentException("MCP JSON must not be empty");
             }
             return canonical(value, 0, new int[] {0});
-        } catch (java.io.IOException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalArgumentException("invalid MCP JSON", failure);
         }
     }
@@ -68,7 +71,7 @@ public final class McpPinnedJson {
         if (value.isObject()) {
             var result = JsonNodeFactory.instance.objectNode();
             var keys = new ArrayList<String>();
-            value.fieldNames().forEachRemaining(keys::add);
+            value.propertyNames().forEach(keys::add);
             keys.stream().sorted().forEach(key -> result.set(key, canonical(value.get(key), depth + 1, nodes)));
             return result;
         }
@@ -89,7 +92,7 @@ public final class McpPinnedJson {
             return number.scale() <= 0 ? JsonNodeFactory.instance.numberNode(number.toBigIntegerExact())
                 : JsonNodeFactory.instance.numberNode(number);
         }
-        if (value.isTextual() || value.isBoolean() || value.isNull()) {
+        if (value.isString() || value.isBoolean() || value.isNull()) {
             return value;
         }
         throw new IllegalArgumentException("MCP pin contains a non-JSON value");

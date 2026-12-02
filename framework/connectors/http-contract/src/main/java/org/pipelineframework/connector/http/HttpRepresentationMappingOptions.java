@@ -7,8 +7,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /** Bounded deterministic option language shared by assisted and curated HTTP mappings. */
 public record HttpRepresentationMappingOptions(
@@ -19,7 +19,7 @@ public record HttpRepresentationMappingOptions(
     List<CollectionMapping> collections,
     Optional<DiscriminatorMapping> discriminator
 ) {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
 
     public HttpRepresentationMappingOptions {
         fields = paths(fields, "HTTP field mapping");
@@ -44,7 +44,7 @@ public record HttpRepresentationMappingOptions(
         Objects.requireNonNull(source, "HTTP representation options must not be null");
         JsonNode root = JSON.valueToTree(source);
         if (!root.isObject()) throw new IllegalArgumentException("HTTP representation options must be an object");
-        root.fieldNames().forEachRemaining(field -> {
+        root.propertyNames().forEach(field -> {
             if (!List.of("fields", "constants", "enums", "jsonObjects", "collections", "discriminator")
                 .contains(field)) {
                 throw new IllegalArgumentException("unsupported HTTP representation option '" + field + "'");
@@ -53,7 +53,7 @@ public record HttpRepresentationMappingOptions(
         Map<String, String> fields = stringMap(root.path("fields"), "HTTP field mappings");
         Map<String, JsonNode> constants = new LinkedHashMap<>();
         if (!root.path("constants").isMissingNode()) {
-            requireObject(root.path("constants"), "HTTP constants").fields().forEachRemaining(entry -> {
+            requireObject(root.path("constants"), "HTTP constants").properties().forEach(entry -> {
                 if (!entry.getValue().isValueNode()) {
                     throw new IllegalArgumentException("HTTP mapping constants must be JSON scalar values");
                 }
@@ -62,7 +62,7 @@ public record HttpRepresentationMappingOptions(
         }
         Map<String, Map<String, String>> enums = new LinkedHashMap<>();
         if (!root.path("enums").isMissingNode()) {
-            requireObject(root.path("enums"), "HTTP enum mappings").fields().forEachRemaining(entry ->
+            requireObject(root.path("enums"), "HTTP enum mappings").properties().forEach(entry ->
                 enums.put(path(entry.getKey(), "HTTP enum path"),
                     stringMap(entry.getValue(), "HTTP enum translation")));
         }
@@ -73,7 +73,7 @@ public record HttpRepresentationMappingOptions(
             if (!array.isArray()) throw new IllegalArgumentException("HTTP collection mappings must be an array");
             array.forEach(node -> {
                 requireObject(node, "HTTP collection mapping");
-                node.fieldNames().forEachRemaining(field -> {
+                node.propertyNames().forEach(field -> {
                     if (!List.of("canonicalPath", "wirePath", "fields").contains(field)) {
                         throw new IllegalArgumentException("unsupported HTTP collection mapping field '" + field + "'");
                     }
@@ -85,7 +85,7 @@ public record HttpRepresentationMappingOptions(
         Optional<DiscriminatorMapping> discriminator = Optional.empty();
         if (!root.path("discriminator").isMissingNode()) {
             JsonNode node = requireObject(root.path("discriminator"), "HTTP discriminator mapping");
-            node.fieldNames().forEachRemaining(field -> {
+            node.propertyNames().forEach(field -> {
                 if (!List.of("canonicalPath", "wirePath", "values").contains(field)) {
                     throw new IllegalArgumentException("unsupported HTTP discriminator mapping field '" + field + "'");
                 }
@@ -173,8 +173,8 @@ public record HttpRepresentationMappingOptions(
         if (value.isMissingNode()) return Map.of();
         requireObject(value, subject);
         Map<String, String> result = new LinkedHashMap<>();
-        value.fields().forEachRemaining(entry -> {
-            if (!entry.getValue().isTextual()) throw new IllegalArgumentException(subject + " values must be strings");
+        value.properties().forEach(entry -> {
+            if (!entry.getValue().isString()) throw new IllegalArgumentException(subject + " values must be strings");
             result.put(entry.getKey(), entry.getValue().textValue());
         });
         return result;
@@ -187,7 +187,7 @@ public record HttpRepresentationMappingOptions(
 
     private static String required(JsonNode value, String field) {
         JsonNode item = value.path(field);
-        if (!item.isTextual() || item.textValue().isBlank()) {
+        if (!item.isString() || item.textValue().isBlank()) {
             throw new IllegalArgumentException("HTTP representation option '" + field + "' is required");
         }
         return item.textValue();

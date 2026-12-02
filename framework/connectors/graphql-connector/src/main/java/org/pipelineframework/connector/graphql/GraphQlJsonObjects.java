@@ -3,15 +3,17 @@ package org.pipelineframework.connector.graphql;
 import java.util.Map;
 import java.util.Objects;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 final class GraphQlJsonObjects {
     static final int MAX_JSON_LENGTH = 1_048_576;
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-        .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+    private static final ObjectMapper MAPPER = JsonMapper.builder()
+        .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+        .build();
     private static final TypeReference<Map<String, Object>> OBJECT = new TypeReference<>() { };
 
     private GraphQlJsonObjects() {
@@ -26,7 +28,7 @@ final class GraphQlJsonObjects {
             Map<String, Object> object = MAPPER.readValue(json, OBJECT);
             if (object == null) throw new IllegalArgumentException(label + " must be a JSON object");
             return MAPPER.writeValueAsString(object);
-        } catch (JsonProcessingException exception) {
+        } catch (JacksonException exception) {
             throw new IllegalArgumentException(label + " must be a JSON object", exception);
         }
     }

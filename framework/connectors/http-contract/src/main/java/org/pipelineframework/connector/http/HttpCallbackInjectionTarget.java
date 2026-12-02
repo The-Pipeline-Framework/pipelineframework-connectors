@@ -4,9 +4,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 import org.pipelineframework.connector.ConnectorCallbackContext;
 
 /** One release-selected field in the normalized initiating request, never a public origin. */
@@ -70,13 +70,13 @@ public record HttpCallbackInjectionTarget(Location location, List<String> path, 
         }
         JsonNode schema = requestSchema.node();
         for (String field : path) {
-            if (!"object".equals(schema.path("type").asText()) || !schema.path("properties").has(field)) {
+            if (!"object".equals(schema.path("type").asString()) || !schema.path("properties").has(field)) {
                 throw new IllegalArgumentException("callback target must traverse declared object fields");
             }
             schema = schema.path("properties").path(field);
         }
-        String format = schema.path("format").asText("");
-        if (!"string".equals(schema.path("type").asText())
+        String format = schema.path("format").asString("");
+        if (!"string".equals(schema.path("type").asString())
             || !(format.isEmpty() || "uri".equals(format) || "uri-reference".equals(format))) {
             throw new IllegalArgumentException("callback target must be a string/URI-compatible field");
         }

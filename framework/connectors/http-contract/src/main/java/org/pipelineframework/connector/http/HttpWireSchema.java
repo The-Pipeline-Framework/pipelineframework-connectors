@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Normalized bounded wire schema retained without its source OpenAPI document. */
 public final class HttpWireSchema {
@@ -65,18 +65,18 @@ public final class HttpWireSchema {
     }
 
     private boolean removeRuntimeField(JsonNode schema, List<String> fields, int index) {
-        if (!(schema instanceof com.fasterxml.jackson.databind.node.ObjectNode object)
-            || !"object".equals(schema.path("type").asText())
-            || !(schema.path("properties") instanceof com.fasterxml.jackson.databind.node.ObjectNode properties)) {
+        if (!(schema instanceof tools.jackson.databind.node.ObjectNode object)
+            || !"object".equals(schema.path("type").asString())
+            || !(schema.path("properties") instanceof tools.jackson.databind.node.ObjectNode properties)) {
             throw new IllegalArgumentException("runtime-supplied field must traverse object schemas");
         }
         String field = fields.get(index);
         if (!properties.has(field)) throw new IllegalArgumentException("runtime-supplied field is not declared");
         if (index == fields.size() - 1 || removeRuntimeField(properties.get(field), fields, index + 1)) {
             properties.remove(field);
-            if (object.path("required") instanceof com.fasterxml.jackson.databind.node.ArrayNode required) {
-                var remaining = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
-                required.forEach(value -> { if (!field.equals(value.asText())) remaining.add(value); });
+            if (object.path("required") instanceof tools.jackson.databind.node.ArrayNode required) {
+                var remaining = tools.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+                required.forEach(value -> { if (!field.equals(value.asString())) remaining.add(value); });
                 object.set("required", remaining);
             }
             for (String bound : List.of("minProperties", "maxProperties")) {
@@ -118,12 +118,12 @@ public final class HttpWireSchema {
     private static void collectPatterns(JsonNode node, Map<String, Pattern> target) {
         if (node.isObject()) {
             JsonNode pattern = node.path("pattern");
-            if (pattern.isTextual()) {
+            if (pattern.isString()) {
                 target.computeIfAbsent(pattern.textValue(), HttpWireSchema::compilePattern);
             }
-            node.elements().forEachRemaining(child -> collectPatterns(child, target));
+            node.values().forEach(child -> collectPatterns(child, target));
         } else if (node.isArray()) {
-            node.elements().forEachRemaining(child -> collectPatterns(child, target));
+            node.values().forEach(child -> collectPatterns(child, target));
         }
     }
 

@@ -12,8 +12,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import org.pipelineframework.connector.ConnectorOperationKind;
 
 /** Strict, bounded reader/writer for private release pins; never performs live MCP discovery. */
@@ -103,7 +103,7 @@ public final class McpImportedToolCatalog {
                     throw new IllegalArgumentException("MCP includeFields must be an array");
                 }
                 for (JsonNode path : tool.get("includeFields")) {
-                    if (!path.isTextual()) {
+                    if (!path.isString()) {
                         throw new IllegalArgumentException("MCP includeFields paths must be strings");
                     }
                     selection.add(path.textValue());
@@ -140,7 +140,7 @@ public final class McpImportedToolCatalog {
         if (!node.isObject()) {
             throw new IllegalArgumentException("MCP pin must be an object");
         }
-        node.fieldNames().forEachRemaining(field -> {
+        node.propertyNames().forEach(field -> {
             if (!allowed.contains(field)) {
                 throw new IllegalArgumentException("unsupported MCP pin field '" + field + "'");
             }
@@ -149,7 +149,7 @@ public final class McpImportedToolCatalog {
 
     private static String required(JsonNode value, String field) {
         JsonNode result = value.path(field);
-        if (!result.isTextual() || result.textValue().isBlank()) {
+        if (!result.isString() || result.textValue().isBlank()) {
             throw new IllegalArgumentException("pinned MCP tool field '" + field + "' must be a non-blank string");
         }
         return result.textValue();

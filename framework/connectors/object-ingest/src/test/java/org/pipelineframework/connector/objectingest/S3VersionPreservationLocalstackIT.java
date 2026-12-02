@@ -92,7 +92,7 @@ class S3VersionPreservationLocalstackIT {
             assertActualVersion(client, reference, true);
             assertEquals(reference, targetProvider.complete(target, reservation.token(), OWNER)
                 .toCompletableFuture().join().reference());
-            var mapper = PipelineJson.mapper().copy().registerModule(new com.fasterxml.jackson.datatype.jdk8.Jdk8Module());
+            var mapper = PipelineJson.mapper();
             PayloadReference restored = mapper.readValue(mapper.writeValueAsBytes(reference), PayloadReference.class);
             assertEquals(reference, restored);
             overwriteAndReadOriginal(client, source, restored, CONTENT);

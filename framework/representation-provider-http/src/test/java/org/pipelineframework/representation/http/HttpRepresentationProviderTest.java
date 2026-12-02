@@ -61,11 +61,11 @@ class HttpRepresentationProviderTest {
 
     @Test
     void keepsRuntimeCallbackFieldsOutOfAllAuthoringRoutesAndUsesExistingInboundBindings() {
-        var wire = (com.fasterxml.jackson.databind.node.ObjectNode)
+        var wire = (tools.jackson.databind.node.ObjectNode)
             org.pipelineframework.connector.http.HttpPinnedJson.parse(INPUT_SCHEMA);
-        ((com.fasterxml.jackson.databind.node.ObjectNode) wire.path("properties"))
+        ((tools.jackson.databind.node.ObjectNode) wire.path("properties"))
             .putObject("callbackUrl").put("type", "string").put("format", "uri");
-        ((com.fasterxml.jackson.databind.node.ArrayNode) wire.path("required")).add("callbackUrl");
+        ((tools.jackson.databind.node.ArrayNode) wire.path("required")).add("callbackUrl");
         var wireSchema = new HttpWireSchema(wire.toString());
         var callback = new org.pipelineframework.connector.http.HttpCallbackPin("job.completed", "job.start", 1,
             new org.pipelineframework.connector.http.HttpCallbackInjectionTarget(

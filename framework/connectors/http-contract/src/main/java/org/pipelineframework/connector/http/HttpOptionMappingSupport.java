@@ -6,10 +6,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /** Deterministic tree mapping used by generated HTTP representation mappers. */
 public final class HttpOptionMappingSupport {
@@ -84,10 +84,10 @@ public final class HttpOptionMappingSupport {
         Map<String, String> values
     ) {
         select(source, sourcePath).ifPresent(value -> {
-            if (!value.isTextual()) throw new IllegalArgumentException("HTTP enum mapping source must be textual: " + sourcePath);
+            if (!value.isString()) throw new IllegalArgumentException("HTTP enum mapping source must be textual: " + sourcePath);
             String translated = values.get(value.textValue());
             if (translated == null) throw new IllegalArgumentException("HTTP enum mapping has no exact value for: " + value.textValue());
-            set(target, targetPath, JsonNodeFactory.instance.textNode(translated));
+            set(target, targetPath, JsonNodeFactory.instance.stringNode(translated));
         });
     }
 
@@ -98,7 +98,7 @@ public final class HttpOptionMappingSupport {
 
     private static void toJsonObject(JsonNode source, ObjectNode target, String sourcePath, String targetPath) {
         select(source, sourcePath).ifPresent(value -> {
-            if (!value.isTextual()) {
+            if (!value.isString()) {
                 throw new IllegalArgumentException("nominal HTTP JSON-object source must be textual: " + sourcePath);
             }
             JsonNode parsed = HttpPinnedJson.parse(value.textValue());
@@ -114,7 +114,7 @@ public final class HttpOptionMappingSupport {
             if (!value.isObject()) {
                 throw new IllegalArgumentException("HTTP JSON-object wire value must be an object: " + sourcePath);
             }
-            set(target, targetPath, JsonNodeFactory.instance.textNode(HttpPinnedJson.canonicalize(value)));
+            set(target, targetPath, JsonNodeFactory.instance.stringNode(HttpPinnedJson.canonicalize(value)));
         });
     }
 
@@ -146,7 +146,7 @@ public final class HttpOptionMappingSupport {
     private static void merge(ObjectNode target, JsonNode source) {
         if (!source.isObject()) throw new IllegalArgumentException("HTTP mapping root must be an object");
         List<Map.Entry<String, JsonNode>> fields = new ArrayList<>();
-        source.fields().forEachRemaining(fields::add);
+        source.properties().forEach(fields::add);
         fields.stream().sorted(Comparator.comparing(Map.Entry::getKey))
             .forEach(entry -> target.set(entry.getKey(), entry.getValue().deepCopy()));
     }

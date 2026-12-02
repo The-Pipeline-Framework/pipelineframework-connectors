@@ -3,8 +3,8 @@ package org.pipelineframework.connector.mcp.maven;
 import java.util.List;
 import java.util.Map;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
+import tools.jackson.databind.ObjectMapper;
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -18,7 +18,7 @@ public final class McpImportStdioServerMain {
         // A test fixture must not outlive its Surefire host if the transport closes asynchronously.
         ProcessHandle.current().parent().ifPresent(parent -> parent.onExit().thenRun(() -> System.exit(0)));
         var transport = new StdioServerTransportProvider(
-            new JacksonMcpJsonMapper(new ObjectMapper()));
+            new JacksonMcpJsonMapper(tools.jackson.databind.json.JsonMapper.builder().build()));
         McpServer.sync(transport)
             .serverInfo("tpf-import-test", "1")
             .toolCall(tool("selected"), (exchange, request) -> McpSchema.CallToolResult.builder()

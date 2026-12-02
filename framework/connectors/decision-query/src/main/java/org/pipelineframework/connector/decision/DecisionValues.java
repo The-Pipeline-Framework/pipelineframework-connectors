@@ -3,10 +3,10 @@ package org.pipelineframework.connector.decision;
 import java.math.BigDecimal;
 import java.util.Objects;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 final class DecisionValues {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
 
     private DecisionValues() { }
 

@@ -2,7 +2,7 @@ package org.pipelineframework.representation.http;
 
 import java.util.Map;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import org.pipelineframework.connector.http.HttpPinnedJson;
 import org.pipelineframework.connector.http.HttpRepresentationMappingOptions;
 
@@ -56,11 +56,11 @@ final class HttpSchemaCompatibility {
 
     private static void removeAnnotations(JsonNode node) {
         if (node.isObject()) {
-            com.fasterxml.jackson.databind.node.ObjectNode object = (com.fasterxml.jackson.databind.node.ObjectNode) node;
+            tools.jackson.databind.node.ObjectNode object = (tools.jackson.databind.node.ObjectNode) node;
             object.remove(java.util.List.of("$schema", "title", "description", "examples"));
-            object.elements().forEachRemaining(HttpSchemaCompatibility::removeAnnotations);
+            object.values().forEach(HttpSchemaCompatibility::removeAnnotations);
         } else if (node.isArray()) {
-            node.elements().forEachRemaining(HttpSchemaCompatibility::removeAnnotations);
+            node.values().forEach(HttpSchemaCompatibility::removeAnnotations);
         }
     }
 
@@ -84,8 +84,8 @@ final class HttpSchemaCompatibility {
     }
 
     private static void compatible(JsonNode canonical, JsonNode wire, String subject) {
-        String canonicalType = canonical.path("type").asText();
-        String wireType = wire.path("type").asText();
+        String canonicalType = canonical.path("type").asString("");
+        String wireType = wire.path("type").asString("");
         if (canonicalType.isBlank() || !canonicalType.equals(wireType)) {
             throw new IllegalArgumentException("HTTP mapping path types disagree for " + subject
                 + ": " + canonicalType + " vs " + wireType);
@@ -93,9 +93,9 @@ final class HttpSchemaCompatibility {
     }
 
     private static void scalarCompatible(JsonNode schema, JsonNode value, String path) {
-        String expected = schema.path("type").asText();
+        String expected = schema.path("type").asString("");
         boolean matches = switch (expected) {
-            case "string" -> value.isTextual();
+            case "string" -> value.isString();
             case "integer" -> value.isIntegralNumber();
             case "number" -> value.isNumber();
             case "boolean" -> value.isBoolean();
@@ -106,7 +106,7 @@ final class HttpSchemaCompatibility {
     }
 
     private static void requireType(JsonNode schema, String expected, String path) {
-        if (!expected.equals(schema.path("type").asText())) {
+        if (!expected.equals(schema.path("type").asString(""))) {
             throw new IllegalArgumentException("HTTP mapping path '" + path + "' must have type " + expected);
         }
     }

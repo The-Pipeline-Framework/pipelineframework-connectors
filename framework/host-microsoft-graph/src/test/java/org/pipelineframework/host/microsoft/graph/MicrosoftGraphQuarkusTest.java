@@ -2,7 +2,7 @@ package org.pipelineframework.host.microsoft.graph;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.oidc.client.OidcClients;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -114,7 +114,7 @@ class MicrosoftGraphQuarkusTest {
             var registration = new ConnectionRegistration<>("connection", "test-client", URI.create(issuer),
                 URI.create("http://localhost:8081/connections/proof/authorize"), Set.of(MicrosoftGraphClients.USER_READ_SCOPE),
                 AuthenticatedMicrosoftGraphConnection.class, identity -> "external-account".equals(identity.getSubject()),
-                new MicrosoftGraphClients(http, URI.create(issuer), new ObjectMapper(), Duration.ofSeconds(5)));
+                new MicrosoftGraphClients(http, URI.create(issuer), tools.jackson.databind.json.JsonMapper.builder().build(), Duration.ofSeconds(5)));
             var encryption = new ConnectionEncryption("test", Map.of("test", new SecretKeySpec(new byte[32], "AES")));
             var manager = new QuarkusConnections(new JdbcConnectionStore(database, encryption, registration.storageId()),
                 registration, clients.getClient("connection"), executor, Clock.systemUTC());

@@ -15,10 +15,10 @@ import java.util.OptionalLong;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import org.pipelineframework.connector.QueryObservation;
 import org.pipelineframework.connector.QueryTokenUsage;
 import org.pipelineframework.connector.decision.DecisionAnswer;
@@ -32,7 +32,7 @@ import org.pipelineframework.connector.decision.DecisionResponse;
 import org.pipelineframework.connector.decision.DecisionResult;
 
 final class JevDecisionClient implements DecisionClient {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
     private final AuthenticatedJevConnection connection;
     private final URI endpoint;
     private final String model;
@@ -199,7 +199,7 @@ final class JevDecisionClient implements DecisionClient {
 
     private static List<DecisionProbability> probabilities(JsonNode node) {
         List<DecisionProbability> result = new ArrayList<>();
-        node.fields().forEachRemaining(entry -> result.add(
+        node.properties().forEach(entry -> result.add(
             new DecisionProbability(entry.getKey(), decimalProbability(entry.getValue(), entry.getKey()))));
         result.sort(Comparator.comparing(DecisionProbability::label));
         return List.copyOf(result);
@@ -207,7 +207,7 @@ final class JevDecisionClient implements DecisionClient {
 
     private static List<DecisionProbability> scoreProbabilities(DecisionQuestion question, JsonNode node) {
         DecisionProbability[] result = new DecisionProbability[question.criteria().size()];
-        node.fields().forEachRemaining(entry -> {
+        node.properties().forEach(entry -> {
             final int index;
             try {
                 if (!entry.getKey().matches("0|[1-9][0-9]*")) throw new NumberFormatException();
@@ -232,7 +232,7 @@ final class JevDecisionClient implements DecisionClient {
         if (legend.size() != question.criteria().size()) throw invalid("Jev score legend has the wrong size");
         for (int index = 0; index < question.criteria().size(); index++) {
             JsonNode description = legend.get(Integer.toString(index));
-            if (description == null || !description.isTextual()
+            if (description == null || !description.isString()
                 || !description.textValue().equals(question.criteria().get(index).description())) {
                 throw invalid("Jev score legend does not match the supplied rubric");
             }
@@ -288,7 +288,7 @@ final class JevDecisionClient implements DecisionClient {
 
     private static String requiredText(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        if (value == null || !value.isTextual() || value.textValue().isBlank()) {
+        if (value == null || !value.isString() || value.textValue().isBlank()) {
             throw invalid("Jev response field " + field + " must be non-blank text");
         }
         return value.textValue();
@@ -297,7 +297,7 @@ final class JevDecisionClient implements DecisionClient {
     private static Optional<String> optionalText(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
         if (value == null || value.isNull()) return Optional.empty();
-        if (!value.isTextual() || value.textValue().isBlank()) {
+        if (!value.isString() || value.textValue().isBlank()) {
             throw invalid("Jev response field " + field + " must be non-blank text");
         }
         return Optional.of(value.textValue());

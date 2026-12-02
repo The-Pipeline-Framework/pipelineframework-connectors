@@ -19,7 +19,7 @@ class ObjectIngestDependencyBoundaryTest {
         assertTrue(pom.contains("<artifactId>pipelineframework-semantic-model</artifactId>"));
         assertTrue(pom.contains("<artifactId>pipelineframework-runtime-core</artifactId>"));
         assertTrue(pom.contains("<artifactId>pipelineframework-runtime-api</artifactId>"));
-        assertTrue(pom.contains("<artifactId>jakarta.enterprise.cdi-api</artifactId>"));
+        assertTrue(pom.contains("<artifactId>jakarta.cdi-api</artifactId>"));
         assertFalse(pom.contains("<groupId>io.quarkus</groupId>"));
     }
 }

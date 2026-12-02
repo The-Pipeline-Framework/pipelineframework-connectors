@@ -10,9 +10,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicReference;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.smallrye.graphql.client.GraphQLError;
 import io.smallrye.graphql.client.Response;
 import io.smallrye.graphql.client.dynamic.api.DynamicGraphQLClient;
@@ -58,7 +58,7 @@ public final class SmallRyeGraphQlConnector implements ConnectorProvider<GraphQl
         ConnectorConfigSchema.record(GraphQlProviderConfiguration.class, "graphql.smallrye.provider", 1);
     private static final CommandConfirmation ACKNOWLEDGED =
         new CommandConfirmation(CommandMachineConfirmation.PROVIDER_ACKNOWLEDGED, false);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
     private static final TypeReference<Map<String, Object>> VARIABLES = new TypeReference<>() { };
 
     private final ClassLoader resourceClassLoader;
@@ -215,7 +215,7 @@ public final class SmallRyeGraphQlConnector implements ConnectorProvider<GraphQl
     private static Map<String, Object> variables(GraphQlVariablesJson variables) {
         try {
             return JSON.readValue(variables.value(), VARIABLES);
-        } catch (JsonProcessingException impossibleForValidatedWrapper) {
+        } catch (JacksonException impossibleForValidatedWrapper) {
             throw new IllegalArgumentException("GraphQL variables wrapper contains invalid JSON",
                 impossibleForValidatedWrapper);
         }

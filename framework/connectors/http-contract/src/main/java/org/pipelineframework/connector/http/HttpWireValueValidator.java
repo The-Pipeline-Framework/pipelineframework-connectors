@@ -5,7 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Validates runtime values against the bounded JSON Schema subset retained in an HTTP pin. */
 public final class HttpWireValueValidator {
@@ -38,7 +38,7 @@ public final class HttpWireValueValidator {
         }
         if (value.isObject()) object(value, schema, owner, path, depth);
         if (value.isArray()) array(value, schema, owner, path, depth);
-        if (value.isTextual()) string(value, schema, owner, path);
+        if (value.isString()) string(value, schema, owner, path);
         if (value.isNumber()) number(value, schema, path);
     }
 
@@ -83,11 +83,11 @@ public final class HttpWireValueValidator {
         if (type.isMissingNode()) return true;
         if (type.isArray()) {
             for (JsonNode candidate : type) {
-                if (candidate.isTextual() && matchesType(value, candidate.textValue())) return true;
+                if (candidate.isString() && matchesType(value, candidate.textValue())) return true;
             }
             return false;
         }
-        return type.isTextual() && matchesType(value, type.textValue());
+        return type.isString() && matchesType(value, type.textValue());
     }
 
     private static boolean matchesType(JsonNode value, String type) {
@@ -96,7 +96,7 @@ public final class HttpWireValueValidator {
             case "boolean" -> value.isBoolean();
             case "integer" -> value.isIntegralNumber();
             case "number" -> value.isNumber();
-            case "string" -> value.isTextual();
+            case "string" -> value.isString();
             case "array" -> value.isArray();
             case "object" -> value.isObject();
             default -> false;
@@ -107,15 +107,15 @@ public final class HttpWireValueValidator {
         JsonNode required = schema.path("required");
         if (required.isArray()) {
             required.forEach(field -> {
-                if (!field.isTextual() || !value.has(field.textValue())) {
+                if (!field.isString() || !value.has(field.textValue())) {
                     throw new IllegalArgumentException("HTTP wire value is missing required field at "
-                        + path + "." + field.asText());
+                        + path + "." + field.asString());
                 }
             });
         }
         JsonNode properties = schema.path("properties");
         List<Map.Entry<String, JsonNode>> fields = new ArrayList<>();
-        value.fields().forEachRemaining(fields::add);
+        value.properties().forEach(fields::add);
         for (Map.Entry<String, JsonNode> field : fields) {
             if (properties.isObject() && properties.has(field.getKey())) {
                 validate(field.getValue(), properties.get(field.getKey()), owner,
@@ -155,7 +155,7 @@ public final class HttpWireValueValidator {
         if (schema.path("maxLength").canConvertToInt() && length > schema.path("maxLength").intValue()) {
             throw new IllegalArgumentException("HTTP wire string exceeds maxLength at " + path);
         }
-        if (schema.path("pattern").isTextual()) {
+        if (schema.path("pattern").isString()) {
             if (!owner.matchesPattern(schema.path("pattern").textValue(), value.textValue())) {
                 throw new IllegalArgumentException("HTTP wire string does not match pattern at " + path);
             }

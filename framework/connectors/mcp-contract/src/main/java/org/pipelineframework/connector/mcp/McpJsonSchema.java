@@ -7,16 +7,18 @@ import java.util.Objects;
 import java.util.Set;
 import com.google.re2j.Pattern;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Immutable external schema pin and bounded validator for the importer-v1 schema dialect. */
 public final class McpJsonSchema {
-    private static final ObjectMapper JSON = new ObjectMapper()
+    private static final ObjectMapper JSON = JsonMapper.builder()
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-        .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS);
+        .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
+        .build();
     private static final Set<String> KEYWORDS = Set.of(
         "$schema", "title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly",
         "type", "properties", "required", "additionalProperties", "items", "minItems", "maxItems",
@@ -88,26 +90,26 @@ public final class McpJsonSchema {
 
     private static void checkSchema(JsonNode schema, String path, boolean root) {
         require(schema.isObject(), path, "schema must be an object");
-        schema.fieldNames().forEachRemaining(key -> require(KEYWORDS.contains(key), path + "." + key,
+        schema.propertyNames().forEach(key -> require(KEYWORDS.contains(key), path + "." + key,
             "unsupported pinned schema keyword; references and composition are not supported by importer v1"));
         JsonNode type = schema.path("type");
-        require(type.isTextual() && TYPES.contains(type.textValue())
-            || type.isArray() && type.size() == 2 && type.get(0).isTextual() && type.get(1).isTextual()
-                && !type.get(0).equals(type.get(1)) && (type.get(0).asText().equals("null")
-                    || type.get(1).asText().equals("null"))
-                && TYPES.contains(type.get(0).asText()) && TYPES.contains(type.get(1).asText()),
+        require(type.isString() && TYPES.contains(type.textValue())
+            || type.isArray() && type.size() == 2 && type.get(0).isString() && type.get(1).isString()
+                && !type.get(0).equals(type.get(1)) && (type.get(0).asString().equals("null")
+                    || type.get(1).asString().equals("null"))
+                && TYPES.contains(type.get(0).asString()) && TYPES.contains(type.get(1).asString()),
             path, "unsupported type");
         if (root) {
-            require(type.isTextual() && type.asText().equals("object"), path, "root must be a non-null object");
+            require(type.isString() && type.asString().equals("object"), path, "root must be a non-null object");
         }
         if (schema.has("$schema")) {
             require(Set.of("https://json-schema.org/draft/2020-12/schema", "https://json-schema.org/draft/2019-09/schema",
-                "http://json-schema.org/draft-07/schema#").contains(schema.path("$schema").asText()), path,
+                "http://json-schema.org/draft-07/schema#").contains(schema.path("$schema").asString()), path,
                 "unsupported schema dialect");
         }
         if (schema.has("properties")) {
             require(schema.get("properties").isObject(), path, "properties must be an object");
-            schema.get("properties").fields().forEachRemaining(entry ->
+            schema.get("properties").properties().forEach(entry ->
                 checkSchema(entry.getValue(), path + ".properties." + entry.getKey(), false));
         }
         if (schema.has("additionalProperties")) {
@@ -116,7 +118,7 @@ public final class McpJsonSchema {
         if (schema.has("required")) {
             require(schema.get("required").isArray(), path, "required must be an array");
             var names = new java.util.HashSet<String>();
-            schema.get("required").forEach(name -> require(name.isTextual() && names.add(name.textValue()), path,
+            schema.get("required").forEach(name -> require(name.isString() && names.add(name.textValue()), path,
                 "required must contain unique strings"));
         }
         if (schema.has("items")) {
@@ -134,7 +136,7 @@ public final class McpJsonSchema {
             }
         }
         if (schema.has("pattern")) {
-            require(schema.get("pattern").isTextual(), path, "pattern must be a string");
+            require(schema.get("pattern").isString(), path, "pattern must be a string");
             require(schema.get("pattern").textValue().length() <= 4096, path, "pattern exceeds size limit");
             try {
                 require(Pattern.compile(schema.get("pattern").textValue()).programSize() <= 4096, path,
@@ -144,7 +146,7 @@ public final class McpJsonSchema {
             }
         }
         if (schema.has("format")) {
-            require(schema.get("format").isTextual() && FORMATS.contains(schema.get("format").textValue()), path,
+            require(schema.get("format").isString() && FORMATS.contains(schema.get("format").textValue()), path,
                 "unsupported format");
         }
         if (schema.has("enum")) {
@@ -156,8 +158,8 @@ public final class McpJsonSchema {
         require(++work[0] <= 20_000, path, "validation work limit exceeded");
         JsonNode type = schema.path("type");
         boolean matches = type.isArray()
-            ? java.util.stream.StreamSupport.stream(type.spliterator(), false).anyMatch(t -> matches(t.asText(), value))
-            : matches(type.asText(), value);
+            ? java.util.stream.StreamSupport.stream(type.spliterator(), false).anyMatch(t -> matches(t.asString(), value))
+            : matches(type.asString(), value);
         require(matches, path, "type mismatch");
         if (schema.has("const")) {
             require(schema.get("const").equals(value), path, "const mismatch");
@@ -168,7 +170,7 @@ public final class McpJsonSchema {
         }
         if (value.isObject()) {
             schema.path("required").forEach(name -> require(value.has(name.textValue()), path, "required field missing"));
-            value.fields().forEachRemaining(entry -> {
+            value.properties().forEach(entry -> {
                 JsonNode property = schema.path("properties").path(entry.getKey());
                 if (property.isMissingNode()) {
                     require(!schema.path("additionalProperties").isBoolean()
@@ -184,7 +186,7 @@ public final class McpJsonSchema {
                     validate(schema.get("items"), value.get(i), path + "[" + i + "]", work);
                 }
             }
-        } else if (value.isTextual()) {
+        } else if (value.isString()) {
             String text = value.textValue();
             size(schema, text.codePointCount(0, text.length()), "minLength", "maxLength", path);
             if (schema.has("pattern")) {
@@ -214,7 +216,7 @@ public final class McpJsonSchema {
         return switch (type) {
             case "object" -> value.isObject();
             case "array" -> value.isArray();
-            case "string" -> value.isTextual();
+            case "string" -> value.isString();
             case "boolean" -> value.isBoolean();
             case "number" -> value.isNumber();
             case "integer" -> value.isNumber() && value.decimalValue().stripTrailingZeros().scale() <= 0;

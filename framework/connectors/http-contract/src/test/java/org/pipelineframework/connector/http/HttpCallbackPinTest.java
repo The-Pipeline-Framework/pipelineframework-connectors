@@ -3,7 +3,7 @@ package org.pipelineframework.connector.http;
 import java.net.URI;
 import java.util.List;
 import java.util.Optional;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.pipelineframework.connector.CommandMachineConfirmation;
 import org.pipelineframework.connector.ConnectorCallbackContext;
@@ -51,7 +51,7 @@ class HttpCallbackPinTest {
         ObjectNode wire = (ObjectNode) HttpPinnedJson.parse("{\"value\":\"input\"}");
         var injected = callback(202).target().inject(wire, context);
         assertFalse(wire.has("callbackUrl"));
-        assertEquals(context.callbackUri().toString(), injected.path("callbackUrl").asText());
+        assertEquals(context.callbackUri().toString(), injected.path("callbackUrl").asString());
         wire.putNull("callbackUrl");
         assertThrows(IllegalArgumentException.class, () -> callback(202).target().inject(wire, context));
         wire.put("callbackUrl", "https://untrusted.test");

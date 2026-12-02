@@ -201,7 +201,7 @@ public final class HttpConnector implements ConnectorProvider<HttpProviderConfig
                 return CompletableFuture.completedStage(
                     new QueryOutcome.TemporarilyUnavailable<>("http-connection-unavailable"));
             }
-            final com.fasterxml.jackson.databind.JsonNode wire;
+            final tools.jackson.databind.JsonNode wire;
             try {
                 wire = representations.toWire(pin.requestMappingKey(), invocation.input());
             } catch (RuntimeException invalid) {
@@ -267,7 +267,7 @@ public final class HttpConnector implements ConnectorProvider<HttpProviderConfig
             } catch (RuntimeException inactive) {
                 return completedRetryable("http-connection-unavailable");
             }
-            final com.fasterxml.jackson.databind.JsonNode wire;
+            final tools.jackson.databind.JsonNode wire;
             try {
                 wire = representations.toWire(pin.requestMappingKey(), invocation.input());
             } catch (RuntimeException invalid) {

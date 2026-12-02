@@ -4,8 +4,8 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 import org.pipelineframework.connector.ConnectorOperationCallbackDescriptor;
 import org.pipelineframework.connector.ConnectorOperationTypeContract;
 import org.pipelineframework.connector.ConnectorProviderId;

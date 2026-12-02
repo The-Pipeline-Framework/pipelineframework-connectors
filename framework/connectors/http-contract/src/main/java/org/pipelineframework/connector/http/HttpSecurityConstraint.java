@@ -23,8 +23,8 @@ public record HttpSecurityConstraint(List<HttpSecurityRequirement> requirements)
         return new HttpSecurityConstraint(List.of());
     }
 
-    public com.fasterxml.jackson.databind.node.ArrayNode toJson() {
-        var nodes = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+    public tools.jackson.databind.node.ArrayNode toJson() {
+        var nodes = tools.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
         requirements.forEach(requirement -> {
             var node = nodes.addObject();
             node.put("scheme", requirement.scheme());
