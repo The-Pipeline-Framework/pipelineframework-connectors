@@ -2,7 +2,7 @@ package org.pipelineframework.host.microsoft.graph;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -104,19 +104,19 @@ class MicrosoftGraphClientsTest {
     @Test void rejectsRedirectingClientsAndNonOriginEndpoints() {
         var redirects = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.ALWAYS).build();
         assertThrows(IllegalArgumentException.class,
-            () -> new MicrosoftGraphClients(redirects, origin(), new ObjectMapper(), Duration.ofSeconds(1)));
+            () -> new MicrosoftGraphClients(redirects, origin(), tools.jackson.databind.json.JsonMapper.builder().build(), Duration.ofSeconds(1)));
         assertThrows(IllegalArgumentException.class,
             () -> new MicrosoftGraphClients(HttpClient.newHttpClient(), URI.create("https://graph.microsoft.com/v1.0/me"),
-                new ObjectMapper(), Duration.ofSeconds(1)));
+                tools.jackson.databind.json.JsonMapper.builder().build(), Duration.ofSeconds(1)));
         assertThrows(IllegalArgumentException.class,
             () -> new MicrosoftGraphClients(HttpClient.newHttpClient(), URI.create("urn:microsoft:graph"),
-                new ObjectMapper(), Duration.ofSeconds(1)));
+                tools.jackson.databind.json.JsonMapper.builder().build(), Duration.ofSeconds(1)));
         redirects.close();
     }
 
     private MicrosoftGraphClients clients() {
         return new MicrosoftGraphClients(HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
-            origin(), new ObjectMapper(), Duration.ofSeconds(2));
+            origin(), tools.jackson.databind.json.JsonMapper.builder().build(), Duration.ofSeconds(2));
     }
 
     private URI origin() { return URI.create("http://127.0.0.1:" + graph.getAddress().getPort()); }

@@ -319,8 +319,8 @@ class SmallRyeGraphQlConnectorTest {
         Response response = mock(Response.class);
         when(response.hasData()).thenReturn(dataJson != null);
         if (dataJson != null) {
-            JsonObject data = mock(JsonObject.class);
-            when(data.toString()).thenReturn(dataJson);
+            tools.jackson.databind.node.ObjectNode data =
+                (tools.jackson.databind.node.ObjectNode) tools.jackson.databind.json.JsonMapper.builder().build().readTree(dataJson);
             when(response.getData()).thenReturn(data);
         }
         when(response.getErrors()).thenReturn(errors);

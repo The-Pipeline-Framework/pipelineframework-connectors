@@ -8,8 +8,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.pipelineframework.connector.ConnectorProviderManifestLoader;
 import org.pipelineframework.connector.http.HttpOperationBindingCatalog;
 import org.pipelineframework.connector.http.HttpOperationCatalog;
@@ -35,7 +35,7 @@ import org.pipelineframework.representation.spi.ResolvedOperationRepresentation;
 public final class HttpRepresentationProvider implements RepresentationProvider {
     public static final String KEY = "http";
     private static final String CONNECTOR = "http.client";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
 
     private final Map<String, HttpOperationPin> pins;
 
@@ -120,7 +120,7 @@ public final class HttpRepresentationProvider implements RepresentationProvider 
             + sanitize(mapping.key()) + "_" + fingerprint.substring(0, 12);
         return Optional.of(new ResolvedOperationRepresentation(KEY, request.boundary().boundaryIdentity(), request.role(),
             mapping.key(), request.canonicalType(), HttpRepresentationMode.GENERATED.name(),
-            Optional.of("com.fasterxml.jackson.databind.JsonNode"), Optional.of(mapperType), fingerprint,
+            Optional.of("tools.jackson.databind.JsonNode"), Optional.of(mapperType), fingerprint,
             mapping.options(), canonicalFingerprint(request)));
     }
 
@@ -228,17 +228,17 @@ public final class HttpRepresentationProvider implements RepresentationProvider 
         String source = """
             package %s;
 
-            public final class %s implements org.pipelineframework.mapper.Mapper<%s, com.fasterxml.jackson.databind.JsonNode> {
-                private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+            public final class %s implements org.pipelineframework.mapper.Mapper<%s, tools.jackson.databind.JsonNode> {
+                private static final tools.jackson.databind.ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
                 private static final org.pipelineframework.connector.http.HttpRepresentationMappingOptions OPTIONS = options();
 
                 @Override
-                public %s fromExternal(com.fasterxml.jackson.databind.JsonNode external) {
+                public %s fromExternal(tools.jackson.databind.JsonNode external) {
                     return JSON.convertValue(org.pipelineframework.connector.http.HttpOptionMappingSupport.fromWire(external, OPTIONS), %s.class);
                 }
 
                 @Override
-                public com.fasterxml.jackson.databind.JsonNode toExternal(%s domain) {
+                public tools.jackson.databind.JsonNode toExternal(%s domain) {
                     return org.pipelineframework.connector.http.HttpOptionMappingSupport.toWire(JSON.valueToTree(domain), OPTIONS);
                 }
 
@@ -247,7 +247,7 @@ public final class HttpRepresentationProvider implements RepresentationProvider 
                     try {
                         java.util.Map<String, Object> value = JSON.readValue("%s", java.util.Map.class);
                         return org.pipelineframework.connector.http.HttpRepresentationMappingOptions.from(value);
-                    } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+                    } catch (tools.jackson.core.JacksonException failure) {
                         throw new IllegalStateException("invalid generated HTTP representation options", failure);
                     }
                 }

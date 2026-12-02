@@ -5,16 +5,18 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Canonical JSON and digest support for release-pinned HTTP metadata. */
 public final class HttpPinnedJson {
     public static final int MAX_RESOURCE_BYTES = 4 * 1024 * 1024;
-    private static final ObjectMapper JSON = new ObjectMapper()
-        .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+    private static final ObjectMapper JSON = JsonMapper.builder()
+        .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+        .build();
 
     private HttpPinnedJson() {
     }
@@ -22,7 +24,7 @@ public final class HttpPinnedJson {
     public static JsonNode parse(String value) {
         try {
             return JSON.readTree(value);
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalArgumentException("invalid pinned HTTP JSON", failure);
         }
     }
@@ -30,7 +32,7 @@ public final class HttpPinnedJson {
     public static String canonicalize(JsonNode value) {
         try {
             return JSON.writeValueAsString(sorted(value));
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalArgumentException("unable to canonicalize pinned HTTP JSON", failure);
         }
     }
@@ -39,7 +41,7 @@ public final class HttpPinnedJson {
         if (value.isObject()) {
             var result = JSON.createObjectNode();
             java.util.TreeMap<String, JsonNode> fields = new java.util.TreeMap<>();
-            value.fields().forEachRemaining(entry -> fields.put(entry.getKey(), entry.getValue()));
+            value.properties().forEach(entry -> fields.put(entry.getKey(), entry.getValue()));
             fields.forEach((name, child) -> result.set(name, sorted(child)));
             return result;
         }

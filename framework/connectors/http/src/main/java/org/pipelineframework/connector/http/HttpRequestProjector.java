@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import org.pipelineframework.connector.CommandDispatchIdentity;
 
 /** Deterministic, bounded projection from a canonical input into one pinned HTTP request. */
@@ -271,14 +271,14 @@ final class HttpRequestProjector {
 
     private static List<Map.Entry<String, JsonNode>> fields(JsonNode object) {
         List<Map.Entry<String, JsonNode>> fields = new ArrayList<>();
-        object.fields().forEachRemaining(fields::add);
+        object.properties().forEach(fields::add);
         fields.sort(Comparator.comparing(Map.Entry::getKey));
         return fields;
     }
 
     private static String scalar(JsonNode value) {
-        if (value.isTextual()) return value.textValue();
-        if (value.isNumber() || value.isBoolean()) return value.asText();
+        if (value.isString()) return value.textValue();
+        if (value.isNumber() || value.isBoolean()) return value.asString();
         throw new IllegalArgumentException("HTTP parameter values must match their pinned scalar/array/object shape");
     }
 

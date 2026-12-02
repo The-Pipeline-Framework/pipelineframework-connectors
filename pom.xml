@@ -35,17 +35,17 @@
     <properties>
         <tpf.central.publishing.extension>true</tpf.central.publishing.extension>
         <pipelineframework.contracts.version>26.12.1-SNAPSHOT</pipelineframework.contracts.version>
-        <pipelineframework.compiler.version>26.12.1-SNAPSHOT</pipelineframework.compiler.version>
+        <pipelineframework.compiler.version>26.12.2-SNAPSHOT</pipelineframework.compiler.version>
         <pipelineframework.runtime.version>26.12.1-SNAPSHOT</pipelineframework.runtime.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>21</maven.compiler.source><maven.compiler.target>21</maven.compiler.target>
         <mapstruct.version>1.6.3</mapstruct.version><enablePreview>true</enablePreview>
-        <quarkus.platform.version>3.39.2</quarkus.platform.version>
+        <quarkus.platform.version>4.0.1</quarkus.platform.version>
         <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id><quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
         <version.jandex>3.5.0</version.jandex><spotless.plugin.version>2.44.0</spotless.plugin.version>
-        <langchain4j.version>1.19.0</langchain4j.version><quarkus-langchain4j.version>1.13.1</quarkus-langchain4j.version>
+        <langchain4j.version>1.24.0</langchain4j.version><quarkus-langchain4j.version>2.0.0</quarkus-langchain4j.version>
         <google.gmail.api.version>v1-rev20260727-2.0.0</google.gmail.api.version><mcp.java.sdk.version>2.0.1</mcp.java.sdk.version>
-        <swagger.parser.version>2.1.48</swagger.parser.version><re2j.version>1.8</re2j.version><jakarta.cdi.version>4.0.1</jakarta.cdi.version>
+        <swagger.parser.version>2.1.48</swagger.parser.version><re2j.version>1.8</re2j.version><jakarta.cdi.version>5.0.0</jakarta.cdi.version>
         <mockito.version>5.21.0</mockito.version>
         <maven.deploy.skip>true</maven.deploy.skip><gpg.skip>true</gpg.skip><tpf.flatten.skip>true</tpf.flatten.skip><skipUnitTests>false</skipUnitTests>
         <argLine /><surefireArgLine />
@@ -66,7 +66,7 @@
         <dependency><groupId>${quarkus.platform.group-id}</groupId><artifactId>${quarkus.platform.artifact-id}</artifactId><version>${quarkus.platform.version}</version><type>pom</type><scope>import</scope></dependency>
         <dependency><groupId>io.quarkus.platform</groupId><artifactId>quarkus-amazon-services-bom</artifactId><version>${quarkus.platform.version}</version><type>pom</type><scope>import</scope></dependency>
         <dependency><groupId>io.modelcontextprotocol.sdk</groupId><artifactId>mcp-core</artifactId><version>${mcp.java.sdk.version}</version></dependency>
-        <dependency><groupId>io.modelcontextprotocol.sdk</groupId><artifactId>mcp-json-jackson2</artifactId><version>${mcp.java.sdk.version}</version></dependency>
+        <dependency><groupId>io.modelcontextprotocol.sdk</groupId><artifactId>mcp-json-jackson3</artifactId><version>${mcp.java.sdk.version}</version></dependency>
         <dependency><groupId>com.google.apis</groupId><artifactId>google-api-services-gmail</artifactId><version>${google.gmail.api.version}</version></dependency>
         <dependency><groupId>com.google.re2j</groupId><artifactId>re2j</artifactId><version>${re2j.version}</version></dependency>
     </dependencies></dependencyManagement>

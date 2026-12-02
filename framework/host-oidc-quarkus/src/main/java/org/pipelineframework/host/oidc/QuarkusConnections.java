@@ -1,7 +1,6 @@
 package org.pipelineframework.host.oidc;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.oidc.AuthorizationCodeTokens;
 import io.quarkus.oidc.client.OidcClient;
 import io.quarkus.oidc.client.OidcClientException;
@@ -33,7 +32,7 @@ public final class QuarkusConnections implements AutoCloseable {
     private final OidcClient client;
     private final Executor executor;
     private final Clock clock;
-    private final ObjectMapper json = new ObjectMapper().registerModule(new Jdk8Module());
+    private final ObjectMapper json = tools.jackson.databind.json.JsonMapper.builder().build();
     private final Map<ConnectionKey, Cached> clients = new LinkedHashMap<>(16, 0.75f, true);
     private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -83,14 +82,14 @@ public final class QuarkusConnections implements AutoCloseable {
             var attempt = json.readValue(store.encryption().decrypt("oidc-attempt:" + registration.storageId(), ticket), ConnectionAttempt.class);
             if (attempt.expiresAt() <= now()) { throw failure(ConnectionFailure.Reason.INVALID_CALLBACK); }
             return attempt;
-        } catch (java.io.IOException | RuntimeException problem) {
+        } catch (RuntimeException problem) {
             throw failure(ConnectionFailure.Reason.INVALID_CALLBACK);
         }
     }
 
     private String encode(ConnectionAttempt attempt) {
         try { return store.encryption().encrypt("oidc-attempt:" + registration.storageId(), json.writeValueAsBytes(attempt)); }
-        catch (java.io.IOException problem) { throw failure(ConnectionFailure.Reason.STORAGE); }
+        catch (tools.jackson.core.JacksonException problem) { throw failure(ConnectionFailure.Reason.STORAGE); }
     }
 
     /** Package-private: called by the Quarkus completion action only after token verification. */
@@ -234,12 +233,12 @@ public final class QuarkusConnections implements AutoCloseable {
         if (cause instanceof ConnectionFailure failure) { return failure.reason(); }
         if (cause instanceof OidcClientException) {
             try {
-                String code = json.readTree(Optional.ofNullable(cause.getMessage()).orElse("{}")).path("error").asText();
+                String code = json.readTree(Optional.ofNullable(cause.getMessage()).orElse("{}")).path("error").asString("");
                 if (Set.of("invalid_grant", "interaction_required", "consent_required", "login_required").contains(code)) {
                     return ConnectionFailure.Reason.REAUTHORIZE;
                 }
                 if (Set.of("temporarily_unavailable", "server_error").contains(code)) { return ConnectionFailure.Reason.RETRY_LATER; }
-            } catch (java.io.IOException ignored) { /* Never log a provider body. */ }
+            } catch (tools.jackson.core.JacksonException ignored) { /* Never log a provider body. */ }
         }
         return ConnectionFailure.Reason.UNCERTAIN;
     }

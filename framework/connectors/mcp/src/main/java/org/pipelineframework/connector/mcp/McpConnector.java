@@ -13,10 +13,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.MapperFeature;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.SerializationFeature;
 import io.modelcontextprotocol.spec.McpSchema;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.pipelineframework.config.pipeline.PipelineJson;
@@ -55,9 +55,10 @@ public final class McpConnector implements ConnectorProvider<McpProviderConfigur
     private static final ConnectorConfigSchema<McpProviderConfiguration> PROVIDER_SCHEMA =
         ConnectorConfigSchema.record(McpProviderConfiguration.class, "mcp.client.provider", 1);
     private static final ObjectMapper JSON = PipelineJson.mapper();
-    private static final ObjectMapper RESULT_JSON = PipelineJson.mapper()
+    private static final ObjectMapper RESULT_JSON = PipelineJson.rebuild()
         .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
-        .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+        .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+        .build();
 
     private final AtomicReference<Optional<ActiveBinding>> activeBinding =
         new AtomicReference<>(Optional.empty());

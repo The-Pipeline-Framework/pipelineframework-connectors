@@ -30,8 +30,8 @@
             <version>${pipelineframework.contracts.version}</version>
         </dependency>
         <dependency>
-            <groupId>jakarta.enterprise</groupId>
-            <artifactId>jakarta.enterprise.cdi-api</artifactId>
+            <groupId>jakarta.cdi</groupId>
+            <artifactId>jakarta.cdi-api</artifactId>
             <version>${jakarta.cdi.version}</version>
         </dependency>
         <dependency>
@@ -51,11 +51,6 @@
             <groupId>org.pipelineframework</groupId>
             <artifactId>pipelineframework-runtime-serialization</artifactId>
             <version>${pipelineframework.contracts.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>com.fasterxml.jackson.datatype</groupId>
-            <artifactId>jackson-datatype-jdk8</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

@@ -13,9 +13,9 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 import org.pipelineframework.config.pipeline.PipelineJson;
 import org.pipelineframework.connector.ConnectorConfigSchema;
 import org.pipelineframework.connector.ConnectorOperationTypeMode;
@@ -468,7 +468,7 @@ final class LlmQueryOperation implements QueryOperation<Object, LlmTurnConfigura
             }
             ObjectNode trustedArguments = (ObjectNode) JSON.readTree(
                 MODEL_INPUT.selectedFieldsJson(input, callable.trustedArgumentMappings()));
-            trustedArguments.fields().forEachRemaining(entry ->
+            trustedArguments.properties().forEach(entry ->
                 modelArguments.set(entry.getKey(), entry.getValue()));
             return catalogue.validateAndCanonicalize(callable.input(), JSON.writeValueAsString(modelArguments));
         }

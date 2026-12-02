@@ -19,10 +19,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.dataformat.yaml.YAMLFactory;
 
 /** Bounded acquisition and local rewriting of one explicitly authorized HTTPS contract closure. */
 final class OpenApiAcquisition {
@@ -30,8 +30,8 @@ final class OpenApiAcquisition {
     static final int MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
     static final long MAX_CLOSURE_BYTES = 16L * 1024 * 1024;
     static final int MAX_REFERENCE_DEPTH = 32;
-    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper YAML = tools.jackson.dataformat.yaml.YAMLMapper.builder().build();
+    private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
 
     private OpenApiAcquisition() {
     }
@@ -134,8 +134,8 @@ final class OpenApiAcquisition {
     ) {
         if (node.isObject()) {
             ObjectNode object = (ObjectNode) node;
-            object.fields().forEachRemaining(entry -> {
-                if ("$ref".equals(entry.getKey()) && entry.getValue().isTextual()) {
+            object.properties().forEach(entry -> {
+                if ("$ref".equals(entry.getKey()) && entry.getValue().isString()) {
                     String reference = entry.getValue().textValue();
                     String[] split = reference.split("#", 2);
                     if (!split[0].isBlank()) {
@@ -156,8 +156,8 @@ final class OpenApiAcquisition {
 
     private static void collectReferences(JsonNode node, List<String> references) {
         if (node.isObject()) {
-            node.fields().forEachRemaining(entry -> {
-                if ("$ref".equals(entry.getKey()) && entry.getValue().isTextual()) references.add(entry.getValue().textValue());
+            node.properties().forEach(entry -> {
+                if ("$ref".equals(entry.getKey()) && entry.getValue().isString()) references.add(entry.getValue().textValue());
                 else collectReferences(entry.getValue(), references);
             });
         } else if (node.isArray()) {

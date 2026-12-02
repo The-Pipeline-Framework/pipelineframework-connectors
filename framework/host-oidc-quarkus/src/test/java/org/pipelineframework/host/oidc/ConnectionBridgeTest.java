@@ -359,7 +359,7 @@ class ConnectionBridgeTest {
                 throw new ConnectionFailure(ConnectionFailure.Reason.REAUTHORIZE);
             }
             if (response.statusCode() != 200) { throw new IllegalStateException("Graph request failed"); }
-            return new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.body()).path("id").asText();
+            return tools.jackson.databind.json.JsonMapper.builder().build().readTree(response.body()).path("id").asString();
         }
     }
 

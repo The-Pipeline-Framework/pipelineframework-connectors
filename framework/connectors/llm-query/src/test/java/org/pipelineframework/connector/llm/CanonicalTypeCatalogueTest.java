@@ -42,7 +42,7 @@ class CanonicalTypeCatalogueTest {
     void projectsOnlyDefinitionsReachableFromTheRootType() throws Exception {
         var schema = PipelineJson.mapper().readTree(catalogue.schema("ConstraintArguments"));
         Set<String> definitions = new TreeSet<>();
-        schema.path("$defs").fieldNames().forEachRemaining(definitions::add);
+        definitions.addAll(schema.path("$defs").propertyNames());
 
         assertEquals(Set.of("EmailAddress"), definitions);
         assertFalse(schema.toString().contains("ReviewReady"));

@@ -4,8 +4,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
+import tools.jackson.databind.ObjectMapper;
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -43,7 +43,7 @@ public final class QuickBooksFixture {
             throw new IllegalStateException("Unexpected inherited credential or process settings");
         }
         String instance = file.getParent().getFileName().toString();
-        var mapper = new JacksonMcpJsonMapper(new ObjectMapper());
+        var mapper = new JacksonMcpJsonMapper(tools.jackson.databind.json.JsonMapper.builder().build());
         var transport = new StdioServerTransportProvider(mapper);
         var tool = McpSchema.Tool.builder("search_customers")
             .inputSchema(Map.of("type", "object", "properties", Map.of(), "additionalProperties", false))

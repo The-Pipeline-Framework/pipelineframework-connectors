@@ -14,8 +14,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
@@ -78,7 +78,7 @@ class RefreshMcpImportMojoTest {
             "{\"params\":{\"customer_id\":\"42\",\"line_items\":[\"item\"],\"linked_txn\":[]}}")));
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
 
     @TempDir
     Path temporary;
@@ -253,10 +253,10 @@ class RefreshMcpImportMojoTest {
                 exchange.sendResponseHeaders(202, -1);
                 return;
             }
-            String method = request.path("method").asText();
+            String method = request.path("method").asString();
             Map<String, Object> result;
             if ("initialize".equals(method)) {
-                String protocol = request.path("params").path("protocolVersion").asText();
+                String protocol = request.path("params").path("protocolVersion").asString();
                 result = Map.of(
                     "protocolVersion", protocol,
                     "capabilities", Map.of("tools", Map.of()),

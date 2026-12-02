@@ -3,8 +3,8 @@ package org.pipelineframework.connector.mcp;
 import java.util.List;
 import java.util.Map;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
+import tools.jackson.databind.ObjectMapper;
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -17,7 +17,7 @@ public final class McpStdioFixtureMain {
     public static void main(String[] arguments) throws InterruptedException {
         // A test fixture must not outlive its Surefire host if the transport closes asynchronously.
         ProcessHandle.current().parent().ifPresent(parent -> parent.onExit().thenRun(() -> System.exit(0)));
-        var mapper = new JacksonMcpJsonMapper(new ObjectMapper());
+        var mapper = new JacksonMcpJsonMapper(tools.jackson.databind.json.JsonMapper.builder().build());
         var transport = new StdioServerTransportProvider(mapper);
         Map<String, Object> input = Map.of(
             "type", "object", "additionalProperties", false, "required", List.of("id"),

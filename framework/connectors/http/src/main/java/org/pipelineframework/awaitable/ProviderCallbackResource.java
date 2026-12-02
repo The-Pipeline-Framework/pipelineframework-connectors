@@ -129,12 +129,12 @@ public class ProviderCallbackResource {
         Object canonical;
         try {
             var wire = PipelineJson.mapper().reader()
-                .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(body);
+                .with(tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(body);
             HttpWireValueValidator.validate(Objects.requireNonNull(wire), pin.requestSchema());
             canonical = representations.fromWire(pin.requestMappingKey(), wire, callbackType);
         } catch (Exception failure) {
-            if (failure instanceof IllegalArgumentException || failure instanceof com.fasterxml.jackson.core.JsonProcessingException
-                || failure.getCause() instanceof com.fasterxml.jackson.core.JsonProcessingException) {
+            if (failure instanceof IllegalArgumentException || failure instanceof tools.jackson.core.JacksonException
+                || failure.getCause() instanceof tools.jackson.core.JacksonException) {
                 return rejected();
             }
             LOG.log(System.Logger.Level.WARNING, "Callback representation mapping is unavailable", failure);

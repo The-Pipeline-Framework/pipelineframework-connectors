@@ -1,7 +1,7 @@
 package org.pipelineframework.host.microsoft.graph;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -55,7 +55,7 @@ public final class AuthenticatedMicrosoftGraphConnection implements ResolvedConn
             JsonNode profile;
             try {
                 profile = json.readTree(payload);
-            } catch (IOException problem) {
+            } catch (tools.jackson.core.JacksonException problem) {
                 throw new MicrosoftGraphRequestException(200, "Microsoft Graph returned an invalid profile");
             }
             if (profile == null || !profile.isObject()) {

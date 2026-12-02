@@ -7,7 +7,7 @@ import java.util.Comparator;
 import java.util.Locale;
 import java.util.Objects;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import org.pipelineframework.config.pipeline.PipelineJson;
 import org.pipelineframework.connector.CommandConfirmation;
 import org.pipelineframework.connector.CommandOutcome;
@@ -123,7 +123,7 @@ final class HttpResponseInterpreter {
             JsonNode wire = PipelineJson.mapper().readTree(new String(body, StandardCharsets.UTF_8));
             if (wire == null) throw new IllegalStateException("HTTP response body is empty");
             return wire;
-        } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+        } catch (tools.jackson.core.JacksonException failure) {
             throw new IllegalStateException("HTTP response is not valid JSON", failure);
         }
     }

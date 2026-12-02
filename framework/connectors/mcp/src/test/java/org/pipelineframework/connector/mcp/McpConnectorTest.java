@@ -24,9 +24,9 @@ import io.modelcontextprotocol.client.McpAsyncClient;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.transport.ServerParameters;
 import io.modelcontextprotocol.client.transport.StdioClientTransport;
-import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.spec.McpSchema;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
 import org.pipelineframework.command.CommandStepSupport;
@@ -65,7 +65,7 @@ class McpConnectorTest {
     @Test
     void capturesAndReplaysUnstructuredContentThroughOrdinaryOperationObservation() throws Exception {
         String largeContent = "x".repeat(1_100_000);
-        McpSchema.CallToolResult result = new ObjectMapper().readValue("""
+        McpSchema.CallToolResult result = tools.jackson.databind.json.JsonMapper.builder().build().readValue("""
             {"content":[{"type":"text","text":"Invoice 42: £19.50\\nSecond line"},
               {"type":"image","data":"AAEC","mimeType":"image/png",
                "annotations":{"audience":["user"],"priority":0.5}},
@@ -97,13 +97,13 @@ class McpConnectorTest {
         var first = assertInstanceOf(OperationObservation.Result.class, dispatch.dispatch(catalogue,
             "mcp", "customer.notes", "{\"id\":\"42\"}", "{}", OperationObservation.class)
             .await().atMost(Duration.ofSeconds(2)));
-        var payload = new ObjectMapper().readValue(first.value().resultJson(), JsonPayload.class);
+        var payload = tools.jackson.databind.json.JsonMapper.builder().build().readValue(first.value().resultJson(), JsonPayload.class);
         assertEquals("JsonPayload", first.value().resultType());
         assertEquals("application/json", payload.contentType());
         assertEquals("urn:tpf:mcp:call-tool-result:v1", payload.schemaHint());
-        assertEquals(largeContent, new ObjectMapper().readTree(payload.bodyJson())
-            .path("content").get(3).path("text").asText());
-        assertEquals(new ObjectMapper().valueToTree(result), new ObjectMapper().readTree(payload.bodyJson()));
+        assertEquals(largeContent, tools.jackson.databind.json.JsonMapper.builder().build().readTree(payload.bodyJson())
+            .path("content").get(3).path("text").asString());
+        assertEquals(tools.jackson.databind.json.JsonMapper.builder().build().valueToTree(result), tools.jackson.databind.json.JsonMapper.builder().build().readTree(payload.bodyJson()));
         // Recreate support without a binding/client: the normal capture path must supply the result.
         var replay = new OperationDispatchSupport(new QueryStepSupport(List.of(), List.of(store)),
             new CommandStepSupport(), ignored -> { throw new AssertionError("not a command"); });
@@ -239,7 +239,7 @@ class McpConnectorTest {
             .args("-cp", System.getProperty("java.class.path"), McpStdioFixtureMain.class.getName())
             .build();
         StdioClientTransport transport = new StdioClientTransport(
-            parameters, new JacksonMcpJsonMapper(new ObjectMapper()));
+            parameters, new JacksonMcpJsonMapper(tools.jackson.databind.json.JsonMapper.builder().build()));
         McpAsyncClient client = McpClient.async(transport).build();
         try {
             client.initialize().toFuture().join();
@@ -259,7 +259,7 @@ class McpConnectorTest {
                 .toCompletableFuture().join();
             JsonPayload payload = assertInstanceOf(JsonPayload.class,
                 assertInstanceOf(QueryOutcome.Found.class, unstructured).output());
-            assertEquals("notes-42", new ObjectMapper().readTree(payload.bodyJson()).path("content").get(0).path("text").asText());
+            assertEquals("notes-42", tools.jackson.databind.json.JsonMapper.builder().build().readTree(payload.bodyJson()).path("content").get(0).path("text").asString());
         } finally {
             client.close();
         }

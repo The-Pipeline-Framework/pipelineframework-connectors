@@ -13,7 +13,7 @@ import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.data.message.AiMessage;
@@ -275,13 +275,13 @@ class LangChain4jOllamaQueryConnectorTest {
             .toCompletableFuture().join();
 
         assertEquals("complete", proposal.proposal().alias());
-        assertEquals(new ObjectMapper().readTree("""
+        assertEquals(tools.jackson.databind.json.JsonMapper.builder().build().readTree("""
             {"facts":{"supplier":"Acme","invoiceNumber":"INV-1","totalAmount":12.34,
             "diagnostic":"Header text."},"recommendation":{"propertyId":"home",
             "explanation":"Address match."},"note":"Friday callout."}
-            """), new ObjectMapper().readTree(proposal.proposal().argumentsJson()));
-        assertEquals(new ObjectMapper().readTree(completion.inputSchemaJson()),
-            new ObjectMapper().readTree(observedSchema.get().orElseThrow()));
+            """), tools.jackson.databind.json.JsonMapper.builder().build().readTree(proposal.proposal().argumentsJson()));
+        assertEquals(tools.jackson.databind.json.JsonMapper.builder().build().readTree(completion.inputSchemaJson()),
+            tools.jackson.databind.json.JsonMapper.builder().build().readTree(observedSchema.get().orElseThrow()));
         assertEquals(1, calls.get());
     }
 
@@ -308,7 +308,7 @@ class LangChain4jOllamaQueryConnectorTest {
         var proposal = client.decide(request).toCompletableFuture().join().proposal();
 
         assertEquals("complete", proposal.alias());
-        assertEquals("Let's start again.", new ObjectMapper().readTree(proposal.argumentsJson()).path("text").asText());
+        assertEquals("Let's start again.", tools.jackson.databind.json.JsonMapper.builder().build().readTree(proposal.argumentsJson()).path("text").asString());
     }
 
     @Test

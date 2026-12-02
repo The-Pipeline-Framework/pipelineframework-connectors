@@ -9,7 +9,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.pipelineframework.connector.ConnectionResolutionException;
 import org.pipelineframework.connector.ConnectorConfigSchema;
 import org.pipelineframework.connector.QueryCapabilities;
@@ -20,7 +22,9 @@ import org.pipelineframework.connector.QueryOutcome;
 final class DecisionQueryOperation implements QueryOperation<Object, DecisionTurnConfiguration, Object> {
     private static final ConnectorConfigSchema<DecisionTurnConfiguration> CONFIGURATION_SCHEMA =
         ConnectorConfigSchema.record(DecisionTurnConfiguration.class, "decision.query.turn", 1);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JsonMapper.builder()
+        .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+        .build();
     private static final System.Logger LOG = System.getLogger(DecisionQueryOperation.class.getName());
     private final Function<org.pipelineframework.connector.ConnectorExecutionContext,
         CompletionStage<DecisionClient>> clientResolver;

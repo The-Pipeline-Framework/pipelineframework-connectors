@@ -13,12 +13,12 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.function.Function;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.client.McpAsyncClient;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.transport.ServerParameters;
 import io.modelcontextprotocol.client.transport.StdioClientTransport;
-import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.spec.McpSchema.JSONRPCMessage;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -164,7 +164,7 @@ public final class QuickBooksMcpClients implements ConnectionResolver, AutoClose
         private boolean stopping;
 
         private OwnedTransport(ServerParameters parameters, Path directory) {
-            super(parameters, new JacksonMcpJsonMapper(new ObjectMapper()));
+            super(parameters, new JacksonMcpJsonMapper(tools.jackson.databind.json.JsonMapper.builder().build()));
             this.directory = directory;
         }
 

@@ -16,17 +16,17 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.yaml.YAMLFactory;
 
 /** Offline, bounded resolution of the local OpenAPI document closure. */
 final class OpenApiContractClosure {
     private static final int MAX_DOCUMENTS = 64;
     private static final long MAX_BYTES = 16L * 1024 * 1024;
     private static final int MAX_REFERENCE_DEPTH = 32;
-    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper YAML = tools.jackson.dataformat.yaml.YAMLMapper.builder().build();
+    private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
 
     private OpenApiContractClosure() {
     }
@@ -91,8 +91,8 @@ final class OpenApiContractClosure {
 
     private static void collectReferences(JsonNode node, List<String> references) {
         if (node.isObject()) {
-            node.fields().forEachRemaining(entry -> {
-                if ("$ref".equals(entry.getKey()) && entry.getValue().isTextual()) {
+            node.properties().forEach(entry -> {
+                if ("$ref".equals(entry.getKey()) && entry.getValue().isString()) {
                     references.add(entry.getValue().textValue());
                 } else {
                     collectReferences(entry.getValue(), references);
@@ -128,7 +128,7 @@ final class OpenApiContractClosure {
     }
 
     private static String requiredText(JsonNode node, String field) {
-        String value = node.path(field).asText("").trim();
+        String value = node.path(field).asString("").trim();
         if (value.isEmpty()) throw new IllegalArgumentException("OpenAPI document requires '" + field + "'");
         return value;
     }
