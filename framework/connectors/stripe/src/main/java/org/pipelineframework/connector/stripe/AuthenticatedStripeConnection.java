@@ -1,0 +1,144 @@
+package org.pipelineframework.connector.stripe;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
+
+import org.pipelineframework.connector.ConnectionRef;
+import org.pipelineframework.connector.ResolvedConnection;
+
+/**
+ * Runtime-only authenticated Stripe connection. Keeps credentials out of connector configuration
+ * and redacts secrets in {@link #toString()}.
+ */
+public final class AuthenticatedStripeConnection implements ResolvedConnection {
+    public static final URI DEFAULT_BASE_URI = URI.create("https://api.stripe.com");
+
+    private final HttpClient httpClient;
+    private final StripeSecretValue apiKey;
+    private final Optional<StripeSecretValue> webhookSigningSecret;
+    private final URI baseUri;
+    private final Optional<String> stripeVersion;
+    private final Optional<String> accountId;
+
+    private AuthenticatedStripeConnection(
+        HttpClient httpClient,
+        StripeSecretValue apiKey,
+        Optional<StripeSecretValue> webhookSigningSecret,
+        URI baseUri,
+        Optional<String> stripeVersion,
+        Optional<String> accountId
+    ) {
+        HttpClient validatedClient = Objects.requireNonNull(httpClient, "Stripe HttpClient must not be null");
+        if (validatedClient.followRedirects() != HttpClient.Redirect.NEVER) {
+            throw new IllegalArgumentException("Stripe HttpClient must use Redirect.NEVER");
+        }
+        this.httpClient = validatedClient;
+        this.apiKey = Objects.requireNonNull(apiKey, "Stripe apiKey must not be null");
+        this.webhookSigningSecret = Objects.requireNonNull(
+            webhookSigningSecret, "Stripe webhookSigningSecret must not be null");
+        this.baseUri = normalizeBaseUri(Objects.requireNonNull(baseUri, "Stripe baseUri must not be null"));
+        this.stripeVersion = Objects.requireNonNull(stripeVersion, "stripeVersion must not be null")
+            .map(value -> StripeValues.requireNonBlank(value, "stripeVersion"));
+        this.accountId = Objects.requireNonNull(accountId, "accountId must not be null")
+            .map(value -> StripeValues.requireNonBlank(value, "accountId"));
+    }
+
+    public static AuthenticatedStripeConnection of(HttpClient httpClient, StripeSecretValue apiKey) {
+        return new AuthenticatedStripeConnection(
+            httpClient, apiKey, Optional.empty(), DEFAULT_BASE_URI, Optional.empty(), Optional.empty());
+    }
+
+    public static AuthenticatedStripeConnection of(
+        HttpClient httpClient,
+        StripeSecretValue apiKey,
+        Optional<StripeSecretValue> webhookSigningSecret,
+        URI baseUri,
+        Optional<String> stripeVersion,
+        Optional<String> accountId
+    ) {
+        return new AuthenticatedStripeConnection(
+            httpClient, apiKey, webhookSigningSecret, baseUri, stripeVersion, accountId);
+    }
+
+    public HttpClient httpClient() {
+        return httpClient;
+    }
+
+    StripeSecretValue apiKey() {
+        return apiKey;
+    }
+
+    public Optional<StripeSecretValue> webhookSigningSecret() {
+        return webhookSigningSecret;
+    }
+
+    public URI baseUri() {
+        return baseUri;
+    }
+
+    public Optional<String> stripeVersion() {
+        return stripeVersion;
+    }
+
+    public Optional<String> accountId() {
+        return accountId;
+    }
+
+    public String keyMode() {
+        return apiKey.keyMode();
+    }
+
+    /**
+     * Derives a non-sensitive opaque destination identity for {@code CommandRecoveryTarget}.
+     * Never includes API keys, secrets, credential hashes, or raw URLs.
+     */
+    public String recoveryDestinationIdentity(
+        ConnectionRef connectionRef,
+        Optional<String> configuredAccountId
+    ) {
+        String effectiveAccount = configuredAccountId.or(() -> accountId).orElse("default");
+        String host = baseUri.getHost() == null ? "api.stripe.com" : baseUri.getHost().toLowerCase(Locale.ROOT);
+        int port = baseUri.getPort();
+        String endpointToken = port > 0 ? host + ":" + port : host;
+        String candidate = "stripe:" + sanitizeToken(effectiveAccount)
+            + ":" + sanitizeToken(keyMode())
+            + ":" + sanitizeToken(endpointToken)
+            + ":" + sanitizeToken(connectionRef.value());
+        return candidate.length() > 128 ? candidate.substring(0, 128) : candidate;
+    }
+
+    private static URI normalizeBaseUri(URI uri) {
+        String scheme = uri.getScheme();
+        if (scheme == null || (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))) {
+            throw new IllegalArgumentException("Stripe baseUri must use https or http scheme");
+        }
+        if (uri.getHost() == null || uri.getHost().isBlank()) {
+            throw new IllegalArgumentException("Stripe baseUri must include a host");
+        }
+        if (uri.getRawUserInfo() != null) {
+            throw new IllegalArgumentException("Stripe baseUri must not contain embedded userinfo credentials");
+        }
+        String text = uri.toString();
+        while (text.endsWith("/")) {
+            text = text.substring(0, text.length() - 1);
+        }
+        return URI.create(text);
+    }
+
+    private static String sanitizeToken(String raw) {
+        String cleaned = raw.replaceAll("[^A-Za-z0-9._:-]", "_");
+        return cleaned.isEmpty() ? "unknown" : cleaned;
+    }
+
+    @Override
+    public String toString() {
+        return "AuthenticatedStripeConnection[baseUri=" + baseUri
+            + ", keyMode=" + keyMode()
+            + ", accountId=" + accountId.orElse("<unset>")
+            + ", apiKey=[REDACTED], webhookSigningSecret="
+            + (webhookSigningSecret.isPresent() ? "[REDACTED]" : "<unset>") + "]";
+    }
+}
