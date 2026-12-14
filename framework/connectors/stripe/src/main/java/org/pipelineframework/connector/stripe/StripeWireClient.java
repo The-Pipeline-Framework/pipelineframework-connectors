@@ -9,8 +9,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import tools.jackson.databind.JsonNode;
 import org.pipelineframework.connector.CommandConfirmation;
@@ -54,7 +57,7 @@ final class StripeWireClient {
         String encodedQuery = StripeWireCodec.encodeForm(queryParams);
         URI uri = URI.create(connection.baseUri() + path + (encodedQuery.isEmpty() ? "" : "?" + encodedQuery));
         HttpRequest.Builder builder = baseRequest(connection, uri, timeout).GET();
-        return send(connection, builder.build());
+        return send(connection, builder.build(), timeout);
     }
 
     static CompletionStage<RawResponse> postForm(
@@ -70,7 +73,7 @@ final class StripeWireClient {
             .header("Content-Type", "application/x-www-form-urlencoded")
             .POST(HttpRequest.BodyPublishers.ofString(body));
         idempotencyKey.ifPresent(key -> builder.header("Idempotency-Key", key));
-        return send(connection, builder.build());
+        return send(connection, builder.build(), timeout);
     }
 
     static CompletionStage<RawResponse> deleteForm(
@@ -85,7 +88,7 @@ final class StripeWireClient {
         URI targetUri = encoded.isEmpty() ? uri : URI.create(uri + "?" + encoded);
         HttpRequest.Builder builder = baseRequest(connection, targetUri, timeout).DELETE();
         idempotencyKey.ifPresent(key -> builder.header("Idempotency-Key", key));
-        return send(connection, builder.build());
+        return send(connection, builder.build(), timeout);
     }
 
     private static HttpRequest.Builder baseRequest(
@@ -104,15 +107,24 @@ final class StripeWireClient {
 
     private static CompletionStage<RawResponse> send(
         AuthenticatedStripeConnection connection,
-        HttpRequest request
+        HttpRequest request,
+        Duration timeout
     ) {
-        return connection.httpClient()
-            .sendAsync(request, HttpResponse.BodyHandlers.ofString())
+        CompletableFuture<HttpResponse<String>> httpFuture = connection.httpClient()
+            .sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        CompletableFuture<RawResponse> bounded = httpFuture
             .thenApply(response -> new RawResponse(
                 response.statusCode(),
                 response.body(),
                 response.headers().firstValue("Request-Id"),
-                response.headers().firstValue("Stripe-Should-Retry")));
+                response.headers().firstValue("Stripe-Should-Retry")))
+            .orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        bounded.whenComplete((ignored, error) -> {
+            if (error != null) {
+                httpFuture.cancel(true);
+            }
+        });
+        return bounded;
     }
 
     static <O> CommandOutcome<O> classifyCommandError(RawResponse response) {
@@ -149,7 +161,7 @@ final class StripeWireClient {
 
     static <O> CommandOutcome<O> classifyCommandException(Throwable throwable) {
         Throwable root = unwrap(throwable);
-        if (root instanceof HttpTimeoutException) {
+        if (root instanceof HttpTimeoutException || root instanceof TimeoutException) {
             return new CommandOutcome.Ambiguous<>("stripe-transport-timeout", List.of());
         }
         if (root instanceof IllegalArgumentException) {
@@ -180,7 +192,7 @@ final class StripeWireClient {
 
     static <O> QueryOutcome<O> classifyQueryException(Throwable throwable) {
         Throwable root = unwrap(throwable);
-        if (root instanceof HttpTimeoutException) {
+        if (root instanceof HttpTimeoutException || root instanceof TimeoutException) {
             return new QueryOutcome.TemporarilyUnavailable<>("stripe-transport-timeout");
         }
         if (root instanceof org.pipelineframework.connector.ConnectionResolutionException) {

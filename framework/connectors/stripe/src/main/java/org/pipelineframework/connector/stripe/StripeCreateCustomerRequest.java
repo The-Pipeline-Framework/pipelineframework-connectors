@@ -14,7 +14,7 @@ public record StripeCreateCustomerRequest(
     public StripeCreateCustomerRequest {
         email = StripeValues.optionalText(email);
         name = StripeValues.optionalText(name);
-        description = StripeValues.optionalText(description);
+        description = StripeValues.optionalFreeText(description);
         metadata = StripeValues.immutableMetadata(metadata);
     }
 }

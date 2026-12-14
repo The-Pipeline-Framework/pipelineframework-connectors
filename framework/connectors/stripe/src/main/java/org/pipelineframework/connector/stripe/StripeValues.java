@@ -46,6 +46,15 @@ final class StripeValues {
         return trimmed;
     }
 
+    static String optionalFreeText(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String trimmed = value.trim();
+        rejectUnsafeControlChars(trimmed, "description");
+        return trimmed;
+    }
+
     static String optionalCurrency(String value) {
         String normalized = optionalText(value);
         return normalized == null ? null : normalized.toLowerCase(Locale.ROOT);
@@ -70,6 +79,13 @@ final class StripeValues {
     static void rejectControlChars(String value, String field) {
         if (value != null && value.codePoints().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException(field + " must not contain control characters");
+        }
+    }
+
+    static void rejectUnsafeControlChars(String value, String field) {
+        if (value != null && value.codePoints().anyMatch(
+            cp -> Character.isISOControl(cp) && cp != '\n' && cp != '\r' && cp != '\t')) {
+            throw new IllegalArgumentException(field + " must not contain unsafe control characters");
         }
     }
 

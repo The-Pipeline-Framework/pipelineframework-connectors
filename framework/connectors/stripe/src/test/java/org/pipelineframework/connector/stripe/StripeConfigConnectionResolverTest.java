@@ -57,6 +57,33 @@ class StripeConfigConnectionResolverTest {
         String targetId = connection.recoveryDestinationIdentity(new ConnectionRef("billing"), Optional.empty());
         assertEquals("stripe:acct_1TpfCloudTest:test:api.stripe.com:billing", targetId);
         assertFalse(targetId.contains("sk_test_"));
+
+        // Resolved accountId wins over a different provider default accountId
+        String resolvedWins = connection.recoveryDestinationIdentity(
+            new ConnectionRef("billing"), Optional.of("acct_OtherDefault"));
+        assertEquals("stripe:acct_1TpfCloudTest:test:api.stripe.com:billing", resolvedWins);
+
+        // Distinct normalized base URI paths yield distinct recovery destination identities (without raw URL)
+        AuthenticatedStripeConnection pathA = AuthenticatedStripeConnection.of(
+            StripeConfigConnectionResolver.defaultHttpClient(), StripeSecretValue.of("sk_test_path_123456"),
+            Optional.empty(), URI.create("https://gateway.example/tenant-a"), Optional.empty(), Optional.of("acct_1"));
+        AuthenticatedStripeConnection pathB = AuthenticatedStripeConnection.of(
+            StripeConfigConnectionResolver.defaultHttpClient(), StripeSecretValue.of("sk_test_path_123456"),
+            Optional.empty(), URI.create("https://gateway.example/tenant-b"), Optional.empty(), Optional.of("acct_1"));
+        String idA = pathA.recoveryDestinationIdentity(new ConnectionRef("billing"), Optional.empty());
+        String idB = pathB.recoveryDestinationIdentity(new ConnectionRef("billing"), Optional.empty());
+        assertFalse(idA.equals(idB));
+        assertFalse(idA.contains("/tenant-a"));
+
+        // Reject query or fragment in base URI
+        assertThrows(IllegalArgumentException.class, () -> AuthenticatedStripeConnection.of(
+            StripeConfigConnectionResolver.defaultHttpClient(), StripeSecretValue.of("sk_test_query_123456"),
+            Optional.empty(), URI.create("https://gateway.example/stripe?route=billing"),
+            Optional.empty(), Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> AuthenticatedStripeConnection.of(
+            StripeConfigConnectionResolver.defaultHttpClient(), StripeSecretValue.of("sk_test_frag_123456"),
+            Optional.empty(), URI.create("https://gateway.example/stripe#frag"),
+            Optional.empty(), Optional.empty()));
     }
 
     @Test

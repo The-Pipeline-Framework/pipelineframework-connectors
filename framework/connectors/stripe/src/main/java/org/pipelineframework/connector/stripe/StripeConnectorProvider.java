@@ -152,9 +152,9 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
     }
 
     private CompletionStage<AuthenticatedStripeConnection> resolveConnection(
+        ActiveBinding binding,
         ConnectorExecutionContext executionContext
     ) {
-        ActiveBinding binding = requireActive();
         Optional<ConnectionResolver> hostResolver = binding.context().connectionResolver();
         if (hostResolver.isPresent()) {
             CompletionStage<AuthenticatedStripeConnection> stage = hostResolver.get().resolve(
@@ -175,21 +175,34 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
         }
     }
 
+    private CompletionStage<AuthenticatedStripeConnection> resolveConnection(
+        ConnectorExecutionContext executionContext
+    ) {
+        return resolveConnection(requireActive(), executionContext);
+    }
+
     private Optional<CommandRecoveryTarget> computeRecoveryTarget(ConnectorExecutionContext executionContext) {
         ActiveBinding binding = requireActive();
         try {
-            AuthenticatedStripeConnection connection = resolveConnection(executionContext)
+            AuthenticatedStripeConnection connection = resolveConnection(binding, executionContext)
                 .toCompletableFuture()
                 .get(5, TimeUnit.SECONDS);
-            String identity = connection.recoveryDestinationIdentity(
-                binding.configuration().connection(), binding.configuration().accountId());
-            return Optional.of(new CommandRecoveryTarget(identity, binding.snapshot()));
+            return Optional.of(recoveryTargetFor(binding, connection));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return Optional.empty();
         } catch (Exception unavailable) {
             return Optional.empty();
         }
+    }
+
+    private static CommandRecoveryTarget recoveryTargetFor(
+        ActiveBinding binding,
+        AuthenticatedStripeConnection connection
+    ) {
+        String identity = connection.recoveryDestinationIdentity(
+            binding.configuration().connection(), binding.configuration().accountId());
+        return new CommandRecoveryTarget(identity, binding.snapshot());
     }
 
     private Duration effectiveTimeout(StripeOperationConfiguration config) {
@@ -203,20 +216,20 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
         AuthenticatedStripeConnection resolved,
         StripeProviderConfiguration config
     ) {
-        boolean needsOverride = (config.baseUrl().isPresent()
-            && resolved.baseUri().equals(AuthenticatedStripeConnection.DEFAULT_BASE_URI))
-            || (config.stripeVersion().isPresent() && resolved.stripeVersion().isEmpty())
-            || (config.accountId().isPresent() && resolved.accountId().isEmpty());
-        if (!needsOverride) {
+        boolean overrideBaseUrl = config.baseUrl().isPresent()
+            && resolved.baseUri().equals(AuthenticatedStripeConnection.DEFAULT_BASE_URI);
+        boolean overrideVersion = config.stripeVersion().isPresent() && resolved.stripeVersion().isEmpty();
+        boolean overrideAccount = config.accountId().isPresent() && resolved.accountId().isEmpty();
+        if (!overrideBaseUrl && !overrideVersion && !overrideAccount) {
             return resolved;
         }
         return AuthenticatedStripeConnection.of(
             resolved.httpClient(),
             resolved.apiKey(),
             resolved.webhookSigningSecret(),
-            config.baseUrl().map(java.net.URI::create).orElse(resolved.baseUri()),
-            resolved.stripeVersion().or(config::stripeVersion),
-            resolved.accountId().or(config::accountId));
+            overrideBaseUrl ? java.net.URI.create(config.baseUrl().orElseThrow()) : resolved.baseUri(),
+            overrideVersion ? config.stripeVersion() : resolved.stripeVersion(),
+            overrideAccount ? config.accountId() : resolved.accountId());
     }
 
     private static ConnectorConfigurationSnapshot snapshotFor(StripeProviderConfiguration config) {
@@ -276,8 +289,15 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
                 if (!response.is2xx()) {
                     return StripeWireClient.classifyCommandError(response);
                 }
-                O decoded = decoder.apply(StripeWireCodec.readJson(response.body()));
-                return StripeWireClient.succeeded(decoded, resourceRefKind, resourceIdExtractor.apply(decoded), response);
+                try {
+                    O decoded = decoder.apply(StripeWireCodec.readJson(response.body()));
+                    return StripeWireClient.succeeded(
+                        decoded, resourceRefKind, resourceIdExtractor.apply(decoded), response);
+                } catch (RuntimeException decodeFailure) {
+                    // The 2xx write already landed at Stripe; never misclassify as pre-send invalid-request.
+                    return new CommandOutcome.Ambiguous<>(
+                        "stripe-response-decode-failed", response.requestReferences());
+                }
             })
             .exceptionally(StripeWireClient::classifyCommandException);
     }
@@ -292,51 +312,59 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
     ) {
         CommandInvocation<I, StripeOperationConfiguration> invocation = reconciliation.invocation();
         CommandRecoveryBinding binding = reconciliation.binding();
-        Optional<CommandRecoveryTarget> currentTarget = computeRecoveryTarget(invocation.executionContext());
-        if (currentTarget.isEmpty() || !currentTarget.get().equals(binding.target())) {
-            return CompletableFuture.completedFuture(new CommandReconciliationResult.Unresolved<>("target-mismatch"));
-        }
+        ActiveBinding activeBinding = requireActive();
         String expectedRequestSha = StripeWireCodec.canonicalInputSha256(invocation.input());
-        return resolveConnection(invocation.executionContext())
-            .thenCompose(inquiry)
-            .<CommandReconciliationResult<O>>thenApply(response -> {
-                if (!response.is2xx()) {
-                    return new CommandReconciliationResult.Unresolved<>(
-                        response.statusCode() == 429 ? "stripe-rate-limited" : "inquiry-unavailable");
+        return resolveConnection(activeBinding, invocation.executionContext())
+            .thenCompose(connection -> {
+                if (!recoveryTargetFor(activeBinding, connection).equals(binding.target())) {
+                    return CompletableFuture.completedFuture(
+                        new CommandReconciliationResult.Unresolved<O>("target-mismatch"));
                 }
-                JsonNode data = StripeWireCodec.readJson(response.body()).path("data");
-                if (!data.isArray()) {
-                    return new CommandReconciliationResult.Unresolved<>("inquiry-malformed");
-                }
-                List<O> matches = new ArrayList<>();
-                for (JsonNode entry : data) {
-                    O candidate = itemDecoder.apply(entry);
-                    if (StripeWireCodec.matchesCorrelationMetadata(
-                        metadataExtractor.apply(candidate),
-                        binding.commandId(),
-                        binding.occurrenceId(),
-                        expectedRequestSha)) {
-                        matches.add(candidate);
+                return inquiry.apply(connection).<CommandReconciliationResult<O>>thenApply(response -> {
+                    if (!response.is2xx()) {
+                        return new CommandReconciliationResult.Unresolved<O>(
+                            response.statusCode() == 429 ? "stripe-rate-limited" : "inquiry-unavailable");
                     }
-                }
-                if (matches.isEmpty()) {
-                    return new CommandReconciliationResult.Unresolved<>("not-found-yet");
-                }
-                if (matches.size() > 1) {
-                    return new CommandReconciliationResult.Unresolved<>("ambiguous-multiple-matches");
-                }
-                O confirmed = matches.get(0);
-                String resourceId = resourceIdExtractor.apply(confirmed);
-                CommandReference receipt = new CommandReference(
-                    resourceRefKind, resourceId, CommandReferencePurpose.RECONCILIATION);
-                List<CommandReference> refs = new ArrayList<>();
-                refs.add(receipt);
-                refs.addAll(response.requestReferences());
-                CommandOutcome.Succeeded<O> outcome = new CommandOutcome.Succeeded<>(
-                    confirmed,
-                    new CommandConfirmation(CommandMachineConfirmation.READ_AFTER_WRITE_VERIFIED, false),
-                    refs);
-                return new CommandReconciliationResult.ConfirmedSucceeded<>(binding, outcome, receipt);
+                    JsonNode root = StripeWireCodec.readJson(response.body());
+                    JsonNode data = root.path("data");
+                    if (!data.isArray()) {
+                        return new CommandReconciliationResult.Unresolved<O>("inquiry-malformed");
+                    }
+                    boolean hasMore = root.path("has_more").asBoolean(false)
+                        || StripeWireCodec.text(root, "next_page") != null;
+                    List<O> matches = new ArrayList<>();
+                    for (JsonNode entry : data) {
+                        O candidate = itemDecoder.apply(entry);
+                        if (StripeWireCodec.matchesCorrelationMetadata(
+                            metadataExtractor.apply(candidate),
+                            binding.commandId(),
+                            binding.occurrenceId(),
+                            expectedRequestSha)) {
+                            matches.add(candidate);
+                        }
+                    }
+                    if (matches.size() > 1) {
+                        return new CommandReconciliationResult.Unresolved<O>("ambiguous-multiple-matches");
+                    }
+                    if (hasMore) {
+                        return new CommandReconciliationResult.Unresolved<O>("inquiry-incomplete-page");
+                    }
+                    if (matches.isEmpty()) {
+                        return new CommandReconciliationResult.Unresolved<O>("not-found-yet");
+                    }
+                    O confirmed = matches.get(0);
+                    String resourceId = resourceIdExtractor.apply(confirmed);
+                    CommandReference receipt = new CommandReference(
+                        resourceRefKind, resourceId, CommandReferencePurpose.RECONCILIATION);
+                    List<CommandReference> refs = new ArrayList<>();
+                    refs.add(receipt);
+                    refs.addAll(response.requestReferences());
+                    CommandOutcome.Succeeded<O> outcome = new CommandOutcome.Succeeded<>(
+                        confirmed,
+                        new CommandConfirmation(CommandMachineConfirmation.READ_AFTER_WRITE_VERIFIED, false),
+                        refs);
+                    return new CommandReconciliationResult.ConfirmedSucceeded<>(binding, outcome, receipt);
+                });
             })
             .exceptionally(ignored -> new CommandReconciliationResult.Unresolved<>("inquiry-transport-error"));
     }
@@ -444,6 +472,7 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
                 Map<String, String> form = new LinkedHashMap<>();
                 form.put("mode", req.mode());
                 form.put("success_url", req.successUrl());
+                if (req.currency() != null) form.put("currency", req.currency());
                 if (req.cancelUrl() != null) form.put("cancel_url", req.cancelUrl());
                 if (req.customerId() != null) form.put("customer", req.customerId());
                 if (req.customerEmail() != null) form.put("customer_email", req.customerEmail());
@@ -571,7 +600,17 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
         @Override public Optional<ConnectorConfigSchema<StripeOperationConfiguration>> configurationSchema() {
             return Optional.of(OPERATION_SCHEMA);
         }
-        @Override public CommandCapabilities capabilities() { return reconcilableCapabilities(REF); }
+        @Override public CommandCapabilities capabilities() {
+            // Immediate cancellation uses HTTP DELETE, on which Stripe v1 ignores Idempotency-Key.
+            return new CommandCapabilities(
+                true,
+                false,
+                true,
+                CommandExecutionPosture.AUTOMATED,
+                CommandMachineConfirmation.READ_AFTER_WRITE_VERIFIED,
+                false,
+                Set.of(REF, StripeWireClient.REF_STRIPE_REQUEST, "recovery.target"));
+        }
 
         @Override
         public Optional<CommandRecoveryTarget> recoveryTarget(
@@ -589,6 +628,8 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
                 if (req.cancelAtPeriodEnd()) {
                     Map<String, String> form = new LinkedHashMap<>();
                     form.put("cancel_at_period_end", "true");
+                    StripeWireCodec.appendMetadata(form, List.of(), identity.commandId(), identity.occurrenceId(),
+                        StripeWireCodec.canonicalInputSha256(req));
                     return StripeWireClient.postForm(
                         conn, path, form, Optional.of(identity.providerIdempotencyKey()), timeout);
                 }
@@ -608,36 +649,44 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
             CommandInvocation<StripeCancelSubscriptionRequest, StripeOperationConfiguration> inv =
                 reconciliation.invocation();
             CommandRecoveryBinding binding = reconciliation.binding();
-            Optional<CommandRecoveryTarget> currentTarget = computeRecoveryTarget(inv.executionContext());
-            if (currentTarget.isEmpty() || !currentTarget.get().equals(binding.target())) {
-                return CompletableFuture.completedFuture(new CommandReconciliationResult.Unresolved<>("target-mismatch"));
-            }
+            ActiveBinding activeBinding = requireActive();
             Duration timeout = effectiveTimeout(inv.configuration());
             StripeCancelSubscriptionRequest req = inv.input();
+            String expectedSha = StripeWireCodec.canonicalInputSha256(req);
             String path = "/v1/subscriptions/" + StripeWireCodec.encodePathSegment(req.subscriptionId());
-            return resolveConnection(inv.executionContext())
-                .thenCompose(conn -> StripeWireClient.get(conn, path, Map.of(), timeout))
-                .<CommandReconciliationResult<StripeSubscription>>thenApply(response -> {
-                    if (!response.is2xx()) {
-                        return new CommandReconciliationResult.Unresolved<>("inquiry-unavailable");
+            return resolveConnection(activeBinding, inv.executionContext())
+                .thenCompose(conn -> {
+                    if (!recoveryTargetFor(activeBinding, conn).equals(binding.target())) {
+                        return CompletableFuture.completedFuture(
+                            new CommandReconciliationResult.Unresolved<StripeSubscription>("target-mismatch"));
                     }
-                    StripeSubscription sub = StripeWireCodec.decodeSubscription(StripeWireCodec.readJson(response.body()));
-                    boolean confirmed = req.cancelAtPeriodEnd()
-                        ? (sub.cancelAtPeriodEnd() || "canceled".equals(sub.status()))
-                        : "canceled".equals(sub.status());
-                    if (!confirmed) {
-                        return new CommandReconciliationResult.Unresolved<>("subscription-not-canceled");
-                    }
-                    CommandReference receipt = new CommandReference(
-                        REF, sub.subscriptionId(), CommandReferencePurpose.RECONCILIATION);
-                    List<CommandReference> refs = new ArrayList<>();
-                    refs.add(receipt);
-                    refs.addAll(response.requestReferences());
-                    CommandOutcome.Succeeded<StripeSubscription> outcome = new CommandOutcome.Succeeded<>(
-                        sub,
-                        new CommandConfirmation(CommandMachineConfirmation.READ_AFTER_WRITE_VERIFIED, false),
-                        refs);
-                    return new CommandReconciliationResult.ConfirmedSucceeded<>(binding, outcome, receipt);
+                    return StripeWireClient.get(conn, path, Map.of(), timeout)
+                        .<CommandReconciliationResult<StripeSubscription>>thenApply(response -> {
+                        if (!response.is2xx()) {
+                            return new CommandReconciliationResult.Unresolved<StripeSubscription>("inquiry-unavailable");
+                        }
+                        StripeSubscription sub = StripeWireCodec.decodeSubscription(
+                            StripeWireCodec.readJson(response.body()));
+                        boolean confirmed = req.cancelAtPeriodEnd()
+                            ? ((sub.cancelAtPeriodEnd() || "canceled".equals(sub.status()))
+                                && StripeWireCodec.matchesCorrelationMetadata(
+                                    sub.metadata(), binding.commandId(), binding.occurrenceId(), expectedSha))
+                            : "canceled".equals(sub.status());
+                        if (!confirmed) {
+                            return new CommandReconciliationResult.Unresolved<StripeSubscription>(
+                                "subscription-not-canceled");
+                        }
+                        CommandReference receipt = new CommandReference(
+                            REF, sub.subscriptionId(), CommandReferencePurpose.RECONCILIATION);
+                        List<CommandReference> refs = new ArrayList<>();
+                        refs.add(receipt);
+                        refs.addAll(response.requestReferences());
+                        CommandOutcome.Succeeded<StripeSubscription> outcome = new CommandOutcome.Succeeded<>(
+                            sub,
+                            new CommandConfirmation(CommandMachineConfirmation.READ_AFTER_WRITE_VERIFIED, false),
+                            refs);
+                        return new CommandReconciliationResult.ConfirmedSucceeded<>(binding, outcome, receipt);
+                    });
                 })
                 .exceptionally(ignored -> new CommandReconciliationResult.Unresolved<>("inquiry-transport-error"));
         }
@@ -778,32 +827,36 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
             CommandInvocation<StripeFinalizeInvoiceRequest, StripeOperationConfiguration> inv =
                 reconciliation.invocation();
             CommandRecoveryBinding binding = reconciliation.binding();
-            Optional<CommandRecoveryTarget> currentTarget = computeRecoveryTarget(inv.executionContext());
-            if (currentTarget.isEmpty() || !currentTarget.get().equals(binding.target())) {
-                return CompletableFuture.completedFuture(new CommandReconciliationResult.Unresolved<>("target-mismatch"));
-            }
+            ActiveBinding activeBinding = requireActive();
             Duration timeout = effectiveTimeout(inv.configuration());
             String path = "/v1/invoices/" + StripeWireCodec.encodePathSegment(inv.input().invoiceId());
-            return resolveConnection(inv.executionContext())
-                .thenCompose(conn -> StripeWireClient.get(conn, path, Map.of(), timeout))
-                .<CommandReconciliationResult<StripeInvoice>>thenApply(response -> {
-                    if (!response.is2xx()) {
-                        return new CommandReconciliationResult.Unresolved<>("inquiry-unavailable");
+            return resolveConnection(activeBinding, inv.executionContext())
+                .thenCompose(conn -> {
+                    if (!recoveryTargetFor(activeBinding, conn).equals(binding.target())) {
+                        return CompletableFuture.completedFuture(
+                            new CommandReconciliationResult.Unresolved<StripeInvoice>("target-mismatch"));
                     }
-                    StripeInvoice invoice = StripeWireCodec.decodeInvoice(StripeWireCodec.readJson(response.body()));
-                    if (invoice.status() == null || !FINALIZED_INVOICE_STATUSES.contains(invoice.status())) {
-                        return new CommandReconciliationResult.Unresolved<>("invoice-still-draft");
-                    }
-                    CommandReference receipt = new CommandReference(
-                        REF, invoice.invoiceId(), CommandReferencePurpose.RECONCILIATION);
-                    List<CommandReference> refs = new ArrayList<>();
-                    refs.add(receipt);
-                    refs.addAll(response.requestReferences());
-                    CommandOutcome.Succeeded<StripeInvoice> outcome = new CommandOutcome.Succeeded<>(
-                        invoice,
-                        new CommandConfirmation(CommandMachineConfirmation.READ_AFTER_WRITE_VERIFIED, false),
-                        refs);
-                    return new CommandReconciliationResult.ConfirmedSucceeded<>(binding, outcome, receipt);
+                    return StripeWireClient.get(conn, path, Map.of(), timeout)
+                        .<CommandReconciliationResult<StripeInvoice>>thenApply(response -> {
+                        if (!response.is2xx()) {
+                            return new CommandReconciliationResult.Unresolved<StripeInvoice>("inquiry-unavailable");
+                        }
+                        StripeInvoice invoice = StripeWireCodec.decodeInvoice(
+                            StripeWireCodec.readJson(response.body()));
+                        if (invoice.status() == null || !FINALIZED_INVOICE_STATUSES.contains(invoice.status())) {
+                            return new CommandReconciliationResult.Unresolved<StripeInvoice>("invoice-still-draft");
+                        }
+                        CommandReference receipt = new CommandReference(
+                            REF, invoice.invoiceId(), CommandReferencePurpose.RECONCILIATION);
+                        List<CommandReference> refs = new ArrayList<>();
+                        refs.add(receipt);
+                        refs.addAll(response.requestReferences());
+                        CommandOutcome.Succeeded<StripeInvoice> outcome = new CommandOutcome.Succeeded<>(
+                            invoice,
+                            new CommandConfirmation(CommandMachineConfirmation.READ_AFTER_WRITE_VERIFIED, false),
+                            refs);
+                        return new CommandReconciliationResult.ConfirmedSucceeded<>(binding, outcome, receipt);
+                    });
                 })
                 .exceptionally(ignored -> new CommandReconciliationResult.Unresolved<>("inquiry-transport-error"));
         }

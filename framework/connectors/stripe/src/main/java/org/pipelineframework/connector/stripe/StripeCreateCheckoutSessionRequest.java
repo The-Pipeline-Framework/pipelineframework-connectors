@@ -11,6 +11,7 @@ public record StripeCreateCheckoutSessionRequest(
     String customerId,
     String customerEmail,
     List<StripeLineItem> lineItems,
+    String currency,
     String successUrl,
     String cancelUrl,
     String clientReferenceId,
@@ -26,12 +27,30 @@ public record StripeCreateCheckoutSessionRequest(
         customerId = StripeValues.optionalText(customerId);
         customerEmail = StripeValues.optionalText(customerEmail);
         lineItems = lineItems == null ? List.of() : List.copyOf(lineItems);
-        if (!"setup".equals(mode) && lineItems.isEmpty()) {
+        currency = StripeValues.optionalCurrency(currency);
+        if ("setup".equals(mode)) {
+            if (currency == null) {
+                throw new IllegalArgumentException("currency is required for checkout setup mode");
+            }
+        } else if (lineItems.isEmpty()) {
             throw new IllegalArgumentException("lineItems must not be empty for checkout mode: " + mode);
         }
         successUrl = StripeValues.requireNonBlank(successUrl, "successUrl");
         cancelUrl = StripeValues.optionalText(cancelUrl);
         clientReferenceId = StripeValues.optionalText(clientReferenceId);
         metadata = StripeValues.immutableMetadata(metadata);
+    }
+
+    public StripeCreateCheckoutSessionRequest(
+        String mode,
+        String customerId,
+        String customerEmail,
+        List<StripeLineItem> lineItems,
+        String successUrl,
+        String cancelUrl,
+        String clientReferenceId,
+        List<StripeMetadataEntry> metadata
+    ) {
+        this(mode, customerId, customerEmail, lineItems, null, successUrl, cancelUrl, clientReferenceId, metadata);
     }
 }

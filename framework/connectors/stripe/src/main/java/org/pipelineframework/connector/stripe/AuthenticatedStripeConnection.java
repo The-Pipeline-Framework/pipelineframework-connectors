@@ -83,6 +83,11 @@ public final class AuthenticatedStripeConnection implements ResolvedConnection {
         return stripeVersion;
     }
 
+    /**
+     * Optional non-secret own-account identifier ({@code acct_...}) used strictly for
+     * {@code CommandRecoveryTarget} destination binding. This connector targets direct merchant
+     * accounts (not Stripe Connect) and does not emit the {@code Stripe-Account} header.
+     */
     public Optional<String> accountId() {
         return accountId;
     }
@@ -93,19 +98,25 @@ public final class AuthenticatedStripeConnection implements ResolvedConnection {
 
     /**
      * Derives a non-sensitive opaque destination identity for {@code CommandRecoveryTarget}.
-     * Never includes API keys, secrets, credential hashes, or raw URLs.
+     * Never includes API keys, secrets, credential hashes, or raw URLs. Includes a non-secret
+     * path digest when the normalized base URI carries a non-empty path prefix.
      */
     public String recoveryDestinationIdentity(
         ConnectionRef connectionRef,
         Optional<String> configuredAccountId
     ) {
-        String effectiveAccount = configuredAccountId.or(() -> accountId).orElse("default");
+        String effectiveAccount = accountId.or(() -> configuredAccountId).orElse("default");
         String host = baseUri.getHost() == null ? "api.stripe.com" : baseUri.getHost().toLowerCase(Locale.ROOT);
         int port = baseUri.getPort();
         String endpointToken = port > 0 ? host + ":" + port : host;
+        String rawPath = baseUri.getRawPath();
+        String pathSuffix = (rawPath != null && !rawPath.isEmpty() && !"/".equals(rawPath))
+            ? ":p_" + StripeValues.sha256Hex(rawPath).substring(0, 12)
+            : "";
         String candidate = "stripe:" + sanitizeToken(effectiveAccount)
             + ":" + sanitizeToken(keyMode())
             + ":" + sanitizeToken(endpointToken)
+            + pathSuffix
             + ":" + sanitizeToken(connectionRef.value());
         return candidate.length() > 128 ? candidate.substring(0, 128) : candidate;
     }
@@ -120,6 +131,9 @@ public final class AuthenticatedStripeConnection implements ResolvedConnection {
         }
         if (uri.getRawUserInfo() != null) {
             throw new IllegalArgumentException("Stripe baseUri must not contain embedded userinfo credentials");
+        }
+        if (uri.getRawQuery() != null || uri.getRawFragment() != null) {
+            throw new IllegalArgumentException("Stripe baseUri must not contain query or fragment components");
         }
         String text = uri.toString();
         while (text.endsWith("/")) {

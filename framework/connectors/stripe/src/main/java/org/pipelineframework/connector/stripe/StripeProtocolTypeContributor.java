@@ -67,7 +67,9 @@ public final class StripeProtocolTypeContributor implements ProtocolTypeContribu
         return List.of(
             record(METADATA_ENTRY, List.of(req("key", string), req("value", string))),
             record(LINE_ITEM, List.of(req("priceId", string), req("quantity", int64))),
-            record(SUBSCRIPTION_ITEM, List.of(req("itemId", string), opt("priceId", string), req("quantity", int64))),
+            record(SUBSCRIPTION_ITEM, List.of(
+                req("itemId", string), opt("priceId", string), req("quantity", int64),
+                opt("currentPeriodStart", timestamp), opt("currentPeriodEnd", timestamp))),
 
             record(CUSTOMER, List.of(
                 req("customerId", string), opt("email", string), opt("name", string), opt("description", string),
@@ -125,7 +127,7 @@ public final class StripeProtocolTypeContributor implements ProtocolTypeContribu
 
             record(CREATE_CHECKOUT_SESSION_REQUEST, List.of(
                 req("mode", string), opt("customerId", string), opt("customerEmail", string),
-                rep("lineItems", lineItem), req("successUrl", string), opt("cancelUrl", string),
+                rep("lineItems", lineItem), opt("currency", string), req("successUrl", string), opt("cancelUrl", string),
                 opt("clientReferenceId", string), rep("metadata", metadataEntry))),
 
             record(CREATE_BILLING_PORTAL_SESSION_REQUEST, List.of(

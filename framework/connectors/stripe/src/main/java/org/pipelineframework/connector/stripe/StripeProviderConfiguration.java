@@ -8,7 +8,9 @@ import org.pipelineframework.connector.ConnectionRef;
 /**
  * Deployment-owned non-secret configuration for the {@code stripe.api} Connector provider.
  * Secrets ({@code apiKey}, {@code webhookSigningSecret}) are resolved exclusively at runtime via
- * {@link AuthenticatedStripeConnection} / MicroProfile Config.
+ * {@link AuthenticatedStripeConnection} / MicroProfile Config. {@code accountId} is an optional
+ * non-secret own-account identifier ({@code acct_...}) used strictly for recovery target identity
+ * (Stripe Connect {@code Stripe-Account} proxying is out of scope for v1).
  */
 public record StripeProviderConfiguration(
     ConnectionRef connection,

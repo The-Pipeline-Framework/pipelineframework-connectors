@@ -4,8 +4,10 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 import tools.jackson.databind.JsonNode;
@@ -72,6 +74,8 @@ final class StripeWireCodec {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
+    static final int MAX_STRIPE_METADATA_KEYS = 50;
+
     static void appendMetadata(
         Map<String, String> form,
         List<StripeMetadataEntry> userMetadata,
@@ -79,6 +83,26 @@ final class StripeWireCodec {
         String occurrenceId,
         String requestSha256
     ) {
+        Set<String> distinctKeys = new LinkedHashSet<>();
+        if (userMetadata != null) {
+            for (StripeMetadataEntry entry : userMetadata) {
+                distinctKeys.add(entry.key());
+            }
+        }
+        if (commandId != null) {
+            distinctKeys.add(StripeValues.META_COMMAND_ID);
+        }
+        if (occurrenceId != null) {
+            distinctKeys.add(StripeValues.META_OCCURRENCE_ID);
+        }
+        if (requestSha256 != null) {
+            distinctKeys.add(StripeValues.META_REQUEST_SHA256);
+        }
+        if (distinctKeys.size() > MAX_STRIPE_METADATA_KEYS) {
+            throw new IllegalArgumentException(
+                "Stripe permits at most " + MAX_STRIPE_METADATA_KEYS
+                    + " metadata keys including TPF correlation keys (got " + distinctKeys.size() + ")");
+        }
         if (userMetadata != null) {
             for (StripeMetadataEntry entry : userMetadata) {
                 form.put("metadata[" + entry.key() + "]", entry.value());
@@ -139,22 +163,16 @@ final class StripeWireCodec {
         JsonNode itemsData = node.path("items").path("data");
         if (itemsData.isArray()) {
             for (JsonNode item : itemsData) {
-                String itemId = text(item, "id");
-                if (itemId != null) {
-                    String priceId = idOrObjectId(item, "price");
-                    long quantity = item.path("quantity").asLong(1L);
-                    items.add(new StripeSubscriptionItem(itemId, priceId, quantity));
-                }
+                String itemId = requireText(item, "id");
+                String priceId = idOrObjectId(item, "price");
+                long quantity = item.path("quantity").asLong(1L);
+                Instant itemPeriodStart = epochInstant(item, "current_period_start");
+                Instant itemPeriodEnd = epochInstant(item, "current_period_end");
+                items.add(new StripeSubscriptionItem(itemId, priceId, quantity, itemPeriodStart, itemPeriodEnd));
             }
         }
         Instant currentPeriodStart = epochInstant(node, "current_period_start");
         Instant currentPeriodEnd = epochInstant(node, "current_period_end");
-        if (currentPeriodStart == null && itemsData.isArray() && !itemsData.isEmpty()) {
-            currentPeriodStart = epochInstant(itemsData.get(0), "current_period_start");
-        }
-        if (currentPeriodEnd == null && itemsData.isArray() && !itemsData.isEmpty()) {
-            currentPeriodEnd = epochInstant(itemsData.get(0), "current_period_end");
-        }
         return new StripeSubscription(
             requireText(node, "id"),
             idOrObjectId(node, "customer"),
@@ -170,17 +188,16 @@ final class StripeWireCodec {
     }
 
     static StripeSubscriptionPage decodeSubscriptionPage(JsonNode node) {
+        JsonNode data = requireListData(node);
+        boolean hasMore = requireHasMore(node);
         List<StripeSubscription> subscriptions = new ArrayList<>();
-        JsonNode data = node.path("data");
-        if (data.isArray()) {
-            for (JsonNode entry : data) {
-                subscriptions.add(decodeSubscription(entry));
-            }
+        for (JsonNode entry : data) {
+            subscriptions.add(decodeSubscription(entry));
         }
-        boolean hasMore = node.path("has_more").asBoolean(false);
-        String nextCursor = hasMore && !subscriptions.isEmpty()
-            ? subscriptions.get(subscriptions.size() - 1).subscriptionId()
-            : null;
+        if (hasMore && subscriptions.isEmpty()) {
+            throw new IllegalStateException("Stripe list response returned has_more=true with empty data");
+        }
+        String nextCursor = hasMore ? subscriptions.get(subscriptions.size() - 1).subscriptionId() : null;
         return new StripeSubscriptionPage(subscriptions, hasMore, nextCursor);
     }
 
@@ -207,18 +224,32 @@ final class StripeWireCodec {
     }
 
     static StripeInvoicePage decodeInvoicePage(JsonNode node) {
+        JsonNode data = requireListData(node);
+        boolean hasMore = requireHasMore(node);
         List<StripeInvoice> invoices = new ArrayList<>();
-        JsonNode data = node.path("data");
-        if (data.isArray()) {
-            for (JsonNode entry : data) {
-                invoices.add(decodeInvoice(entry));
-            }
+        for (JsonNode entry : data) {
+            invoices.add(decodeInvoice(entry));
         }
-        boolean hasMore = node.path("has_more").asBoolean(false);
-        String nextCursor = hasMore && !invoices.isEmpty()
-            ? invoices.get(invoices.size() - 1).invoiceId()
-            : null;
+        if (hasMore && invoices.isEmpty()) {
+            throw new IllegalStateException("Stripe list response returned has_more=true with empty data");
+        }
+        String nextCursor = hasMore ? invoices.get(invoices.size() - 1).invoiceId() : null;
         return new StripeInvoicePage(invoices, hasMore, nextCursor);
+    }
+
+    private static JsonNode requireListData(JsonNode node) {
+        if (node == null || !node.isObject() || !node.path("data").isArray()) {
+            throw new IllegalStateException("Stripe list response is missing required 'data' array");
+        }
+        return node.path("data");
+    }
+
+    private static boolean requireHasMore(JsonNode node) {
+        JsonNode hasMore = node.get("has_more");
+        if (hasMore == null || !hasMore.isBoolean()) {
+            throw new IllegalStateException("Stripe list response is missing required boolean 'has_more'");
+        }
+        return hasMore.asBoolean();
     }
 
     static StripeMeterEventReceipt decodeMeterEventReceipt(JsonNode node, String fallbackIdentifier) {
@@ -260,9 +291,16 @@ final class StripeWireCodec {
         }
         List<StripeMetadataEntry> entries = new ArrayList<>(sorted.size());
         for (Map.Entry<String, String> entry : sorted.entrySet()) {
-            if (!StripeValues.FORBIDDEN_RESUME_TOKEN_KEY.equalsIgnoreCase(entry.getKey())) {
-                entries.add(new StripeMetadataEntry(entry.getKey(), entry.getValue()));
+            String key = entry.getKey();
+            if (StripeValues.FORBIDDEN_RESUME_TOKEN_KEY.equalsIgnoreCase(key)) {
+                continue;
             }
+            if (key == null || key.isBlank() || key.codePoints().anyMatch(Character::isISOControl)) {
+                // Preserve forward compatibility with remote Stripe metadata keys containing control chars
+                // (e.g. internal newlines created outside TPF) without breaking reads or reconciliation.
+                continue;
+            }
+            entries.add(new StripeMetadataEntry(key, entry.getValue()));
         }
         return List.copyOf(entries);
     }

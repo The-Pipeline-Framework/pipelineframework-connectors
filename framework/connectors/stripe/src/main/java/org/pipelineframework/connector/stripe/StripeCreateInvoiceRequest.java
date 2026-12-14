@@ -21,7 +21,7 @@ public record StripeCreateInvoiceRequest(
         if (daysUntilDue < 0) {
             throw new IllegalArgumentException("daysUntilDue must not be negative");
         }
-        description = StripeValues.optionalText(description);
+        description = StripeValues.optionalFreeText(description);
         metadata = StripeValues.immutableMetadata(metadata);
     }
 }

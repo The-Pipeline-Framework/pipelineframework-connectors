@@ -20,7 +20,7 @@ public record StripeCustomer(
         customerId = StripeValues.requireNonBlank(customerId, "customerId");
         email = StripeValues.optionalText(email);
         name = StripeValues.optionalText(name);
-        description = StripeValues.optionalText(description);
+        description = StripeValues.optionalFreeText(description);
         currency = StripeValues.optionalCurrency(currency);
         metadata = StripeValues.immutableMetadata(metadata);
     }

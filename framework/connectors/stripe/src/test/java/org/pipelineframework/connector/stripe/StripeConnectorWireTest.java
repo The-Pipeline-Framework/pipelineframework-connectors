@@ -521,6 +521,148 @@ class StripeConnectorWireTest {
         var finConfirmed = assertInstanceOf(CommandReconciliationResult.ConfirmedSucceeded.class,
             finOp.reconcile(new CommandReconciliationInvocation<>(finInv, finBinding)).toCompletableFuture().join());
         assertEquals("open", ((StripeInvoice) finConfirmed.outcome().output()).status());
+
+        // 7. Incomplete page (has_more=true) must NOT confirm uniqueness
+        handler.set(r -> StubHttpResponse.ok("req_s5", """
+            {"has_more":true,"data":[{"id":"cus_page1","email":"rec@acme.test","livemode":false,
+              "metadata":{"tpf_command_id":"cmd-rec-1","tpf_occurrence_id":"occ-rec-1","tpf_request_sha256":"%s"}}]}
+            """.formatted(expectedSha)));
+        assertEquals("inquiry-incomplete-page", assertInstanceOf(CommandReconciliationResult.Unresolved.class,
+            createCust.reconcile(new CommandReconciliationInvocation<>(inv, binding)).toCompletableFuture().join()).code());
+
+        // 8. cancel.subscription scheduled reconciliation requires matching occurrence metadata
+        var cancelReq = new StripeCancelSubscriptionRequest("sub_sched_1", true, false);
+        String cancelSha = StripeWireCodec.canonicalInputSha256(cancelReq);
+        CommandOperation<StripeCancelSubscriptionRequest, StripeOperationConfiguration, StripeSubscription> cancelOp =
+            commandOp("cancel.subscription");
+        assertFalse(cancelOp.capabilities().providerIdempotencySupported());
+        CommandInvocation<StripeCancelSubscriptionRequest, StripeOperationConfiguration> cancelInv =
+            new CommandInvocation<>(cancelReq, new StripeOperationConfiguration(), StripeSubscription.class,
+                executionContext("cancel.subscription"),
+                Optional.of(new CommandDispatchIdentity("cmd-can-1", "occ-can-1", "att-1")));
+        CommandRecoveryBinding cancelBinding = recoveryBinding("cancel.subscription",
+            StripeCancelSubscriptionRequest.class, StripeSubscription.class, "cmd-can-1", "occ-can-1", "att-1",
+            cancelSha, cancelOp.recoveryTarget(cancelInv).orElseThrow());
+
+        // Without matching occurrence metadata -> Unresolved even if cancel_at_period_end is true
+        handler.set(r -> StubHttpResponse.ok("req_can1", """
+            {"id":"sub_sched_1","status":"active","cancel_at_period_end":true,"livemode":false,"items":{"data":[]}}
+            """));
+        assertEquals("subscription-not-canceled", assertInstanceOf(CommandReconciliationResult.Unresolved.class,
+            cancelOp.reconcile(new CommandReconciliationInvocation<>(cancelInv, cancelBinding)).toCompletableFuture().join()).code());
+
+        // With matching occurrence metadata -> ConfirmedSucceeded
+        handler.set(r -> StubHttpResponse.ok("req_can2", """
+            {"id":"sub_sched_1","status":"active","cancel_at_period_end":true,"livemode":false,"items":{"data":[]},
+             "metadata":{"tpf_command_id":"cmd-can-1","tpf_occurrence_id":"occ-can-1","tpf_request_sha256":"%s"}}
+            """.formatted(cancelSha)));
+        var cancelConfirmed = assertInstanceOf(CommandReconciliationResult.ConfirmedSucceeded.class,
+            cancelOp.reconcile(new CommandReconciliationInvocation<>(cancelInv, cancelBinding)).toCompletableFuture().join());
+        assertEquals("sub_sched_1", ((StripeSubscription) cancelConfirmed.outcome().output()).subscriptionId());
+    }
+
+    @Test
+    void handlesPostWriteDecodeFailureMultilineDescriptionsMetadataLimitsAndMalformedPages() {
+        // Post-write 2xx decode failure -> Ambiguous (never TerminalFailure invalid-request)
+        handler.set(r -> StubHttpResponse.ok("req_bad2xx", """
+            {"id":"sub_bad","status":"canceled","livemode":false,"items":{"data":[{"id":"si_1","quantity":-5}]}}
+            """));
+        var decodeFail = assertInstanceOf(CommandOutcome.Ambiguous.class,
+            dispatch("cancel.subscription", new StripeCancelSubscriptionRequest("sub_bad", false, false),
+                new CommandDispatchIdentity("cmd-dec", "occ-dec", "att-1")));
+        assertEquals("stripe-response-decode-failed", decodeFail.code());
+        assertFalse(decodeFail.references().isEmpty());
+
+        // Multiline descriptions + remote metadata key with internal newline do not break customer reads
+        handler.set(r -> StubHttpResponse.ok("req_ml", """
+            {"id":"cus_ml","description":"Line 1\\nLine 2","livemode":false,
+             "metadata":{"good_key":"ok","remote\\nkey":"ignored","tpf_resume_token":"never"}}
+            """));
+        var mlCust = (StripeCustomer) assertInstanceOf(QueryOutcome.Found.class,
+            query("get.customer", new StripeCustomerLookup("cus_ml"), StripeCustomer.class)).output();
+        assertEquals("Line 1\nLine 2", mlCust.description());
+        assertEquals(List.of(new StripeMetadataEntry("good_key", "ok")), mlCust.metadata());
+
+        // Basil+ item-level periods preserved without overwriting subscription-level periods
+        handler.set(r -> StubHttpResponse.ok("req_basil", """
+            {"id":"sub_basil","status":"active","livemode":false,
+             "items":{"data":[
+               {"id":"si_m","price":"price_m","quantity":1,"current_period_start":1760000000,"current_period_end":1762592000},
+               {"id":"si_q","price":"price_q","quantity":1,"current_period_start":1760000000,"current_period_end":1767776000}
+             ]}}
+            """));
+        var basilSub = (StripeSubscription) assertInstanceOf(QueryOutcome.Found.class,
+            query("get.subscription", new StripeSubscriptionLookup("sub_basil"), StripeSubscription.class)).output();
+        assertEquals(null, basilSub.currentPeriodStart());
+        assertEquals(Instant.ofEpochSecond(1762592000L), basilSub.items().get(0).currentPeriodEnd());
+        assertEquals(Instant.ofEpochSecond(1767776000L), basilSub.items().get(1).currentPeriodEnd());
+
+        // Malformed list response ({} or has_more=true with empty data) must NOT return Found
+        handler.set(r -> StubHttpResponse.ok("req_empty_obj", "{}"));
+        assertInstanceOf(QueryOutcome.TemporarilyUnavailable.class,
+            query("list.invoices", new StripeListInvoicesRequest(null, null, null, 10, null), StripeInvoicePage.class));
+        handler.set(r -> StubHttpResponse.ok("req_bad_more", "{\"data\":[],\"has_more\":true}"));
+        assertInstanceOf(QueryOutcome.TemporarilyUnavailable.class,
+            query("list.subscriptions", new StripeListSubscriptionsRequest(null, null, 10, null),
+                StripeSubscriptionPage.class));
+
+        // Checkout setup mode requires currency and transmits it
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            () -> new StripeCreateCheckoutSessionRequest(
+                "setup", "cus_1", null, List.of(), null, "https://app.example/ok", null, null, List.of()));
+        handler.set(r -> StubHttpResponse.ok("req_setup", """
+            {"id":"cs_setup_1","mode":"setup","status":"open","currency":"usd","livemode":false}
+            """));
+        var setupOut = assertInstanceOf(CommandOutcome.Succeeded.class,
+            dispatch("create.checkout.session", new StripeCreateCheckoutSessionRequest(
+                "setup", "cus_1", null, List.of(), "usd", "https://app.example/ok", null, null, List.of()),
+                new CommandDispatchIdentity("cmd-setup", "occ-setup", "att-1")));
+        assertEquals("cs_setup_1", ((StripeCheckoutSession) setupOut.output()).sessionId());
+        assertEquals("usd", requests.get(requests.size() - 1).formParams().get("currency"));
+
+        // Outbound metadata > 47 user keys (+3 correlation keys = 51 > 50 Stripe limit) fails pre-send
+        List<StripeMetadataEntry> tooMany = new java.util.ArrayList<>();
+        for (int i = 0; i < 48; i++) {
+            tooMany.add(new StripeMetadataEntry("k" + i, "v" + i));
+        }
+        var metaLimitFail = assertInstanceOf(CommandOutcome.TerminalFailure.class,
+            dispatch("create.customer", new StripeCreateCustomerRequest("m@acme.test", null, null, tooMany),
+                new CommandDispatchIdentity("cmd-meta", "occ-meta", "att-1")));
+        assertEquals("stripe-invalid-request", metaLimitFail.code());
+
+        // Explicit host baseUri must NOT be overwritten when provider fills a missing default accountId
+        StripeConnectorProvider hostUriProvider = new StripeConnectorProvider();
+        HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        ConnectionResolver hostResolver = new ConnectionResolver() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <C extends ResolvedConnection> CompletionStage<C> resolve(ConnectionResolutionRequest<C> request) {
+                return CompletableFuture.completedFuture((C) AuthenticatedStripeConnection.of(
+                    client, TEST_API_KEY, Optional.empty(), baseUri, Optional.empty(), Optional.empty()));
+            }
+        };
+        ConnectorRuntimeContext hostCtx = ConnectorRuntimeContext.of(
+            "host-uri-test", Runnable::run, Clock.systemUTC(), Optional.of(hostResolver));
+        hostUriProvider.start(hostCtx, new StripeProviderConfiguration(
+            new ConnectionRef("billing"),
+            Optional.of("https://wrong-override.invalid"),
+            Optional.empty(),
+            Optional.of("acct_fallback"),
+            Optional.empty())).toCompletableFuture().join();
+        try {
+            handler.set(r -> StubHttpResponse.ok("req_host_ok", "{\"id\":\"cus_host\",\"livemode\":false}"));
+            @SuppressWarnings("unchecked")
+            QueryOperation<StripeCustomerLookup, StripeOperationConfiguration, StripeCustomer> getCust =
+                (QueryOperation<StripeCustomerLookup, StripeOperationConfiguration, StripeCustomer>)
+                    hostUriProvider.operations().stream().filter(o -> o.id().equals("get.customer")).findFirst().orElseThrow();
+            var hostOut = assertInstanceOf(QueryOutcome.Found.class,
+                getCust.query(new QueryInvocation<>(
+                    new StripeCustomerLookup("cus_host"), new StripeOperationConfiguration(),
+                    StripeCustomer.class, ConnectorExecutionContext.empty())).toCompletableFuture().join());
+            assertEquals("cus_host", ((StripeCustomer) hostOut.output()).customerId());
+        } finally {
+            hostUriProvider.stop(ConnectorRuntimeContext.empty()).toCompletableFuture().join();
+        }
     }
 
     private StripeConnectorProvider startProvider(URI uri, String accountId, StripeSecretValue apiKey) {
