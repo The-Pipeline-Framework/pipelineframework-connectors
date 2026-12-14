@@ -29,7 +29,8 @@
     {"artifactId": "connector-maven-plugin", "packaging": "maven-plugin"},
     {"artifactId": "connector-mcp-maven-plugin", "packaging": "maven-plugin"},
     {"artifactId": "connector-openapi-maven-plugin", "packaging": "maven-plugin"},
-    {"artifactId": "mcp-contract", "packaging": "jar"}
+    {"artifactId": "mcp-contract", "packaging": "jar"},
+    {"artifactId": "stripe-connector", "packaging": "jar"}
   ],
   "internalArtifacts": [
     "framework-connectors",
