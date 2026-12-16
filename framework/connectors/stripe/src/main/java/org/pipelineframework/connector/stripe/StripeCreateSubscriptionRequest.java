@@ -10,7 +10,8 @@ public record StripeCreateSubscriptionRequest(
     List<StripeLineItem> items,
     String collectionMethod,
     int daysUntilDue,
-    List<StripeMetadataEntry> metadata
+    List<StripeMetadataEntry> metadata,
+    boolean automaticTax
 ) {
     public StripeCreateSubscriptionRequest {
         customerId = StripeValues.requireNonBlank(customerId, "customerId");
@@ -18,10 +19,26 @@ public record StripeCreateSubscriptionRequest(
         if (items.isEmpty()) {
             throw new IllegalArgumentException("items must not be empty");
         }
+        for (StripeLineItem item : items) {
+            if (item == null || item.priceId() == null) {
+                throw new IllegalArgumentException(
+                    "create.subscription items require a catalog priceId (inline priceData is Checkout-only)");
+            }
+        }
         collectionMethod = StripeValues.optionalText(collectionMethod);
         if (daysUntilDue < 0) {
             throw new IllegalArgumentException("daysUntilDue must not be negative");
         }
         metadata = StripeValues.immutableMetadata(metadata);
+    }
+
+    public StripeCreateSubscriptionRequest(
+        String customerId,
+        List<StripeLineItem> items,
+        String collectionMethod,
+        int daysUntilDue,
+        List<StripeMetadataEntry> metadata
+    ) {
+        this(customerId, items, collectionMethod, daysUntilDue, metadata, false);
     }
 }

@@ -479,8 +479,37 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
                 if (req.clientReferenceId() != null) form.put("client_reference_id", req.clientReferenceId());
                 for (int i = 0; i < req.lineItems().size(); i++) {
                     StripeLineItem item = req.lineItems().get(i);
-                    form.put("line_items[" + i + "][price]", item.priceId());
-                    form.put("line_items[" + i + "][quantity]", Long.toString(item.quantity()));
+                    String prefix = "line_items[" + i + "]";
+                    if (item.priceId() != null) {
+                        form.put(prefix + "[price]", item.priceId());
+                    } else if (item.priceData() != null) {
+                        StripePriceData pd = item.priceData();
+                        form.put(prefix + "[price_data][currency]", pd.currency());
+                        form.put(prefix + "[price_data][unit_amount]", Long.toString(pd.unitAmountMinor()));
+                        form.put(prefix + "[price_data][product_data][name]", pd.productName());
+                        if (pd.taxCode() != null) {
+                            form.put(prefix + "[price_data][product_data][tax_code]", pd.taxCode());
+                        }
+                        if (pd.recurringInterval() != null) {
+                            form.put(prefix + "[price_data][recurring][interval]", pd.recurringInterval());
+                        }
+                        if (pd.taxBehavior() != null) {
+                            form.put(prefix + "[price_data][tax_behavior]", pd.taxBehavior());
+                        }
+                    }
+                    form.put(prefix + "[quantity]", Long.toString(item.quantity()));
+                }
+                if (req.automaticTax()) {
+                    form.put("automatic_tax[enabled]", "true");
+                }
+                if (req.taxIdCollection()) {
+                    form.put("tax_id_collection[enabled]", "true");
+                }
+                if (req.customerUpdateAddress() != null) {
+                    form.put("customer_update[address]", req.customerUpdateAddress());
+                }
+                if (req.customerUpdateName() != null) {
+                    form.put("customer_update[name]", req.customerUpdateName());
                 }
                 StripeWireCodec.appendMetadata(form, req.metadata(), identity.commandId(), identity.occurrenceId(),
                     StripeWireCodec.canonicalInputSha256(req));
@@ -566,6 +595,7 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
                 }
                 if (req.collectionMethod() != null) form.put("collection_method", req.collectionMethod());
                 if (req.daysUntilDue() > 0) form.put("days_until_due", Integer.toString(req.daysUntilDue()));
+                if (req.automaticTax()) form.put("automatic_tax[enabled]", "true");
                 StripeWireCodec.appendMetadata(form, req.metadata(), identity.commandId(), identity.occurrenceId(),
                     StripeWireCodec.canonicalInputSha256(req));
                 return StripeWireClient.postForm(
@@ -762,6 +792,7 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
                 if (req.daysUntilDue() > 0) form.put("days_until_due", Integer.toString(req.daysUntilDue()));
                 if (req.description() != null) form.put("description", req.description());
                 form.put("auto_advance", Boolean.toString(req.autoAdvance()));
+                if (req.automaticTax()) form.put("automatic_tax[enabled]", "true");
                 StripeWireCodec.appendMetadata(form, req.metadata(), identity.commandId(), identity.occurrenceId(),
                     StripeWireCodec.canonicalInputSha256(req));
                 return StripeWireClient.postForm(

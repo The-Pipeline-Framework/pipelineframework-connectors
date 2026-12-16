@@ -145,7 +145,9 @@ final class StripeWireCodec {
             text(node, "currency"),
             epochInstant(node, "expires_at"),
             node.path("livemode").asBoolean(false),
-            metadata(node.path("metadata")));
+            metadata(node.path("metadata")),
+            node.path("amount_subtotal").asLong(0L),
+            node.path("total_details").path("amount_tax").asLong(0L));
     }
 
     static StripeBillingPortalSession decodeBillingPortalSession(JsonNode node) {
@@ -220,7 +222,71 @@ final class StripeWireCodec {
             text(node, "currency"),
             epochInstant(node, "created"),
             node.path("livemode").asBoolean(false),
-            metadata(node.path("metadata")));
+            metadata(node.path("metadata")),
+            extractInvoiceSubtotalExcludingTaxMinor(node),
+            extractInvoiceTaxMinor(node));
+    }
+
+    static long extractInvoiceSubtotalExcludingTaxMinor(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return 0L;
+        }
+        if (node.hasNonNull("subtotal_excluding_tax")) {
+            return node.path("subtotal_excluding_tax").asLong(0L);
+        }
+        long subtotal = node.path("subtotal").asLong(0L);
+        long inclusiveTax = extractInclusiveInvoiceTaxMinor(node);
+        return Math.subtractExact(subtotal, inclusiveTax);
+    }
+
+    static long extractInclusiveInvoiceTaxMinor(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return 0L;
+        }
+        JsonNode totalTaxes = node.path("total_taxes");
+        if (totalTaxes.isArray() && !totalTaxes.isEmpty()) {
+            long sum = 0L;
+            for (JsonNode entry : totalTaxes) {
+                if ("inclusive".equalsIgnoreCase(entry.path("tax_behavior").asString(""))) {
+                    sum = Math.addExact(sum, entry.path("amount").asLong(0L));
+                }
+            }
+            return sum;
+        }
+        JsonNode totalTaxAmounts = node.path("total_tax_amounts");
+        if (totalTaxAmounts.isArray() && !totalTaxAmounts.isEmpty()) {
+            long sum = 0L;
+            for (JsonNode entry : totalTaxAmounts) {
+                if (entry.path("inclusive").asBoolean(false)) {
+                    sum = Math.addExact(sum, entry.path("amount").asLong(0L));
+                }
+            }
+            return sum;
+        }
+        return 0L;
+    }
+
+    static long extractInvoiceTaxMinor(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return 0L;
+        }
+        JsonNode taxNode = node.get("tax");
+        if (taxNode != null && taxNode.isNumber()) {
+            return taxNode.asLong(0L);
+        }
+        // Stripe Basil (2025+) exposes invoice taxes under total_taxes[].amount (or total_tax_amounts[].amount)
+        JsonNode totalTaxes = node.path("total_taxes");
+        if (!totalTaxes.isArray() || totalTaxes.isEmpty()) {
+            totalTaxes = node.path("total_tax_amounts");
+        }
+        if (totalTaxes.isArray()) {
+            long sum = 0L;
+            for (JsonNode entry : totalTaxes) {
+                sum = Math.addExact(sum, entry.path("amount").asLong(0L));
+            }
+            return sum;
+        }
+        return 0L;
     }
 
     static StripeInvoicePage decodeInvoicePage(JsonNode node) {

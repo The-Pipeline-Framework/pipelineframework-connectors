@@ -179,6 +179,36 @@ class StripeWebhookVerifierAndBridgeTest {
             """.getBytes(StandardCharsets.UTF_8));
         assertEquals("UNHANDLED", unhandled.eventCategory());
         assertEquals("customer.updated", unhandled.eventType());
+
+        StripeWebhookEvent subCreated = StripeWebhookDecoder.decode("""
+            {"id":"evt_sub_cre_1","type":"customer.subscription.created","created":1760000070,"livemode":false,
+             "data":{"object":{"id":"sub_created_900","customer":"cus_900","status":"active"}}}
+            """.getBytes(StandardCharsets.UTF_8));
+        assertEquals("SUBSCRIPTION_CREATED", subCreated.eventCategory());
+        assertEquals("sub_created_900", subCreated.subscriptionId());
+        assertEquals("cus_900", subCreated.customerId());
+        assertEquals("active", subCreated.status());
+
+        StripeWebhookEvent checkoutWithTax = StripeWebhookDecoder.decode("""
+            {"id":"evt_chk_tax_1","type":"checkout.session.completed","created":1760000080,"livemode":false,
+             "data":{"object":{"id":"cs_tax_1","customer":"cus_900","subscription":"sub_900",
+              "client_reference_id":"org_mokapot_1","payment_status":"paid",
+              "amount_subtotal":4900,"amount_total":5929,"total_details":{"amount_tax":1029},"currency":"eur"}}}
+            """.getBytes(StandardCharsets.UTF_8));
+        assertEquals("org_mokapot_1", checkoutWithTax.clientReferenceId());
+        assertEquals(5929L, checkoutWithTax.amountMinor());
+        assertEquals(4900L, checkoutWithTax.subtotalMinor());
+        assertEquals(1029L, checkoutWithTax.taxMinor());
+
+        StripeWebhookEvent failedWithAttemptsAndBasilTax = StripeWebhookDecoder.decode("""
+            {"id":"evt_inv_fail_tax","type":"invoice.payment_failed","created":1760000090,"livemode":false,
+             "data":{"object":{"id":"in_fail_900","customer":"cus_900","subscription":"sub_900",
+              "attempt_count":3,"amount_due":5929,"subtotal_excluding_tax":4900,
+              "total_taxes":[{"amount":1029}],"currency":"eur"}}}
+            """.getBytes(StandardCharsets.UTF_8));
+        assertEquals(3, failedWithAttemptsAndBasilTax.attemptCount());
+        assertEquals(4900L, failedWithAttemptsAndBasilTax.subtotalMinor());
+        assertEquals(1029L, failedWithAttemptsAndBasilTax.taxMinor());
     }
 
     @Test

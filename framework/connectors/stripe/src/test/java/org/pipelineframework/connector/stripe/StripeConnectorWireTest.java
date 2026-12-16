@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -683,6 +684,174 @@ class StripeConnectorWireTest {
             .toCompletableFuture()
             .join();
         return p;
+    }
+
+    @Test
+    void supportsInlinePriceDataAndStripeTaxFieldsAndDecodesNetOfTaxAmounts() {
+        handler.set(req -> {
+            if ("POST".equals(req.method()) && "/v1/checkout/sessions".equals(req.path())) {
+                return StubHttpResponse.ok("req_tax_chk", """
+                    {
+                      "id": "cs_tax_1",
+                      "url": "https://checkout.stripe.com/c/pay/cs_tax_1",
+                      "status": "open",
+                      "payment_status": "unpaid",
+                      "mode": "subscription",
+                      "customer": "cus_tax_1",
+                      "amount_subtotal": 4900,
+                      "amount_total": 5929,
+                      "total_details": {"amount_tax": 1029},
+                      "currency": "eur",
+                      "expires_at": 1760003600,
+                      "livemode": false
+                    }
+                    """);
+            }
+            if ("POST".equals(req.method()) && "/v1/subscriptions".equals(req.path())) {
+                return StubHttpResponse.ok("req_tax_sub", """
+                    {
+                      "id": "sub_tax_1",
+                      "customer": "cus_tax_1",
+                      "status": "active",
+                      "cancel_at_period_end": false,
+                      "livemode": false,
+                      "items": {"data": []}
+                    }
+                    """);
+            }
+            if ("POST".equals(req.method()) && "/v1/invoices".equals(req.path())) {
+                // Stripe Basil (2025+) format with subtotal_excluding_tax + total_taxes[] instead of top-level tax
+                return StubHttpResponse.ok("req_tax_inv", """
+                    {
+                      "id": "in_tax_1",
+                      "customer": "cus_tax_1",
+                      "status": "draft",
+                      "amount_due": 5929,
+                      "amount_paid": 0,
+                      "amount_remaining": 5929,
+                      "subtotal": 4900,
+                      "subtotal_excluding_tax": 4900,
+                      "total_taxes": [{"amount": 1029}],
+                      "currency": "eur",
+                      "livemode": false
+                    }
+                    """);
+            }
+            return new StubHttpResponse(500, "req_err", "{}");
+        });
+
+        var priceData = new StripePriceData(
+            "EUR", 4900L, "Starter Server-Equivalent Capacity", "month", "exclusive", "txcd_10103001");
+        var checkoutReq = new StripeCreateCheckoutSessionRequest(
+            "subscription",
+            "cus_tax_1",
+            null,
+            List.of(StripeLineItem.ofPriceData(priceData, 1L)),
+            "eur",
+            "https://billing.mokapot.dev/success",
+            "https://billing.mokapot.dev/cancel",
+            "org_eu_1",
+            List.of(new StripeMetadataEntry("planCode", "starter")),
+            true,
+            true,
+            "auto",
+            "auto");
+        var chkOutcome = assertInstanceOf(CommandOutcome.Succeeded.class,
+            dispatch("create.checkout.session", checkoutReq, new CommandDispatchIdentity("cmd-tx1", "occ-tx1", "att-1")));
+        StripeCheckoutSession session = (StripeCheckoutSession) chkOutcome.output();
+        assertEquals("cs_tax_1", session.sessionId());
+        assertEquals(5929L, session.amountTotalMinor());
+        assertEquals(4900L, session.amountSubtotalMinor());
+        assertEquals(1029L, session.amountTaxMinor());
+
+        RecordedHttpRequest chkHttp = requests.get(0);
+        assertEquals("eur", chkHttp.formParams().get("line_items[0][price_data][currency]"));
+        assertEquals("4900", chkHttp.formParams().get("line_items[0][price_data][unit_amount]"));
+        assertEquals("Starter Server-Equivalent Capacity", chkHttp.formParams().get("line_items[0][price_data][product_data][name]"));
+        assertEquals("txcd_10103001", chkHttp.formParams().get("line_items[0][price_data][product_data][tax_code]"));
+        assertEquals("month", chkHttp.formParams().get("line_items[0][price_data][recurring][interval]"));
+        assertEquals("exclusive", chkHttp.formParams().get("line_items[0][price_data][tax_behavior]"));
+        assertEquals("1", chkHttp.formParams().get("line_items[0][quantity]"));
+        assertEquals("true", chkHttp.formParams().get("automatic_tax[enabled]"));
+        assertEquals("true", chkHttp.formParams().get("tax_id_collection[enabled]"));
+        assertEquals("auto", chkHttp.formParams().get("customer_update[address]"));
+        assertEquals("auto", chkHttp.formParams().get("customer_update[name]"));
+
+        var subReq = new StripeCreateSubscriptionRequest(
+            "cus_tax_1",
+            List.of(new StripeLineItem("price_starter_eur", 1L)),
+            "charge_automatically",
+            0,
+            List.of(),
+            true);
+        assertInstanceOf(CommandOutcome.Succeeded.class,
+            dispatch("create.subscription", subReq, new CommandDispatchIdentity("cmd-tx2", "occ-tx2", "att-1")));
+        assertEquals("true", requests.get(1).formParams().get("automatic_tax[enabled]"));
+
+        var invReq = new StripeCreateInvoiceRequest(
+            "cus_tax_1", null, "send_invoice", 30, "Enterprise Net-30", true, List.of(), true);
+        var invOutcome = assertInstanceOf(CommandOutcome.Succeeded.class,
+            dispatch("create.invoice", invReq, new CommandDispatchIdentity("cmd-tx3", "occ-tx3", "att-1")));
+        StripeInvoice inv = (StripeInvoice) invOutcome.output();
+        assertEquals(4900L, inv.subtotalMinor());
+        assertEquals(1029L, inv.taxMinor());
+        assertEquals("true", requests.get(2).formParams().get("automatic_tax[enabled]"));
+
+        // Mixed subscription basket: recurring monthly plan + one-time inline setup fee is valid in Stripe
+        var setupFee = new StripePriceData("EUR", 1500L, "Onboarding Setup Fee", null, "exclusive", "txcd_10103001");
+        var mixedBasketReq = new StripeCreateCheckoutSessionRequest(
+            "subscription",
+            "cus_tax_1",
+            null,
+            List.of(StripeLineItem.ofPriceData(priceData, 1L), StripeLineItem.ofPriceData(setupFee, 1L)),
+            "eur",
+            "https://billing.mokapot.dev/success",
+            "https://billing.mokapot.dev/cancel",
+            "org_eu_1",
+            List.of(),
+            true,
+            false,
+            "auto",
+            null);
+        assertInstanceOf(CommandOutcome.Succeeded.class,
+            dispatch("create.checkout.session", mixedBasketReq, new CommandDispatchIdentity("cmd-mix", "occ-mix", "att-1")));
+        RecordedHttpRequest mixHttp = requests.get(requests.size() - 1);
+        assertEquals("month", mixHttp.formParams().get("line_items[0][price_data][recurring][interval]"));
+        assertEquals("1500", mixHttp.formParams().get("line_items[1][price_data][unit_amount]"));
+        assertFalse(mixHttp.formParams().containsKey("line_items[1][price_data][recurring][interval]"));
+
+        // Inclusive-tax invoice without subtotal_excluding_tax still yields pre-tax subtotalMinor
+        StripeInvoice inclusiveClassic = StripeWireCodec.decodeInvoice(StripeWireCodec.readJson("""
+            {"id":"in_inc_1","customer":"cus_tax_1","status":"paid","amount_due":1200,"amount_paid":1200,
+             "amount_remaining":0,"subtotal":1200,"tax":200,
+             "total_tax_amounts":[{"amount":200,"inclusive":true}],"currency":"eur","livemode":false}
+            """));
+        assertEquals(1000L, inclusiveClassic.subtotalMinor());
+        assertEquals(200L, inclusiveClassic.taxMinor());
+
+        StripeInvoice inclusiveBasil = StripeWireCodec.decodeInvoice(StripeWireCodec.readJson("""
+            {"id":"in_inc_2","customer":"cus_tax_1","status":"paid","amount_due":1200,"amount_paid":1200,
+             "amount_remaining":0,"subtotal":1200,
+             "total_taxes":[{"amount":200,"tax_behavior":"inclusive"}],"currency":"eur","livemode":false}
+            """));
+        assertEquals(1000L, inclusiveBasil.subtotalMinor());
+        assertEquals(200L, inclusiveBasil.taxMinor());
+
+        // Validation guards
+        assertThrows(IllegalArgumentException.class, () -> new StripeLineItem("price_1", 1L, priceData));
+        assertThrows(IllegalArgumentException.class, () -> new StripeLineItem(null, 1L, null));
+        assertThrows(IllegalArgumentException.class, () -> new StripeCreateSubscriptionRequest(
+            "cus_tax_1", List.of(StripeLineItem.ofPriceData(priceData, 1L)), null, 0, List.of(), false));
+        assertThrows(IllegalArgumentException.class, () -> new StripeCreateCheckoutSessionRequest(
+            "subscription", null, null, List.of(new StripeLineItem("price_1", 1L)), "eur",
+            "https://app.test/ok", null, null, List.of(), true, false, "auto", null));
+        assertThrows(IllegalArgumentException.class, () -> new StripeCreateCheckoutSessionRequest(
+            "subscription", "cus_1", null,
+            List.of(StripeLineItem.ofPriceData(new StripePriceData("eur", 1000L, "One-time", null), 1L)),
+            "eur", "https://app.test/ok", null, null, List.of(), false, false, null, null));
+        assertThrows(IllegalArgumentException.class, () -> new StripePriceData("eur", -1L, "Neg", "month"));
+        assertThrows(IllegalArgumentException.class, () -> new StripePriceData("eur", 100L, "Bad", "decade"));
+        assertThrows(IllegalArgumentException.class, () -> new StripePriceData("eur", 100L, "Bad", "month", "bogus", null));
     }
 
     @SuppressWarnings("unchecked")
