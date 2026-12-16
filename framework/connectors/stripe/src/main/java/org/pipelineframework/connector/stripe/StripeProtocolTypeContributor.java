@@ -19,6 +19,7 @@ public final class StripeProtocolTypeContributor implements ProtocolTypeContribu
     public static final ConnectorProviderId OWNER = ConnectorProviderId.of("tpf.stripe");
 
     public static final ProtocolTypeIdentity METADATA_ENTRY = id("StripeMetadataEntry");
+    public static final ProtocolTypeIdentity PRICE_DATA = id("StripePriceData");
     public static final ProtocolTypeIdentity LINE_ITEM = id("StripeLineItem");
     public static final ProtocolTypeIdentity SUBSCRIPTION_ITEM = id("StripeSubscriptionItem");
 
@@ -59,6 +60,7 @@ public final class StripeProtocolTypeContributor implements ProtocolTypeContribu
         var timestamp = scalar("timestamp");
 
         var metadataEntry = contributed(METADATA_ENTRY);
+        var priceData = contributed(PRICE_DATA);
         var lineItem = contributed(LINE_ITEM);
         var subscriptionItem = contributed(SUBSCRIPTION_ITEM);
         var subscription = contributed(SUBSCRIPTION);
@@ -66,7 +68,11 @@ public final class StripeProtocolTypeContributor implements ProtocolTypeContribu
 
         return List.of(
             record(METADATA_ENTRY, List.of(req("key", string), req("value", string))),
-            record(LINE_ITEM, List.of(req("priceId", string), req("quantity", int64))),
+            record(PRICE_DATA, List.of(
+                req("currency", string), req("unitAmountMinor", int64), req("productName", string),
+                opt("recurringInterval", string), opt("taxBehavior", string), opt("taxCode", string))),
+            record(LINE_ITEM, List.of(
+                opt("priceId", string), req("quantity", int64), opt("priceData", priceData))),
             record(SUBSCRIPTION_ITEM, List.of(
                 req("itemId", string), opt("priceId", string), req("quantity", int64),
                 opt("currentPeriodStart", timestamp), opt("currentPeriodEnd", timestamp))),
@@ -80,7 +86,8 @@ public final class StripeProtocolTypeContributor implements ProtocolTypeContribu
                 req("sessionId", string), opt("url", string), opt("status", string), opt("paymentStatus", string),
                 opt("mode", string), opt("customerId", string), opt("subscriptionId", string),
                 opt("paymentIntentId", string), req("amountTotalMinor", int64), opt("currency", string),
-                opt("expiresAt", timestamp), req("livemode", bool), rep("metadata", metadataEntry))),
+                opt("expiresAt", timestamp), req("livemode", bool), rep("metadata", metadataEntry),
+                req("amountSubtotalMinor", int64), req("amountTaxMinor", int64))),
 
             record(BILLING_PORTAL_SESSION, List.of(
                 req("sessionId", string), req("url", string), opt("customerId", string), opt("returnUrl", string),
@@ -100,7 +107,8 @@ public final class StripeProtocolTypeContributor implements ProtocolTypeContribu
                 opt("status", string), opt("number", string), opt("hostedInvoiceUrl", string),
                 opt("invoicePdfUrl", string), req("amountDueMinor", int64), req("amountPaidMinor", int64),
                 req("amountRemainingMinor", int64), opt("currency", string), opt("createdAt", timestamp),
-                req("livemode", bool), rep("metadata", metadataEntry))),
+                req("livemode", bool), rep("metadata", metadataEntry),
+                req("subtotalMinor", int64), req("taxMinor", int64))),
 
             record(INVOICE_PAGE, List.of(
                 rep("invoices", invoice), req("hasMore", bool), opt("nextStartingAfter", string))),
@@ -119,7 +127,9 @@ public final class StripeProtocolTypeContributor implements ProtocolTypeContribu
                 req("livemode", bool), opt("createdAt", timestamp), opt("objectId", string),
                 opt("customerId", string), opt("subscriptionId", string), opt("invoiceId", string),
                 opt("paymentIntentId", string), opt("chargeId", string), opt("status", string),
-                req("amountMinor", int64), opt("currency", string), rep("metadata", metadataEntry))),
+                req("amountMinor", int64), opt("currency", string), rep("metadata", metadataEntry),
+                opt("clientReferenceId", string), req("attemptCount", int32),
+                req("subtotalMinor", int64), req("taxMinor", int64))),
 
             record(CREATE_CUSTOMER_REQUEST, List.of(
                 opt("email", string), opt("name", string), opt("description", string),
@@ -128,14 +138,16 @@ public final class StripeProtocolTypeContributor implements ProtocolTypeContribu
             record(CREATE_CHECKOUT_SESSION_REQUEST, List.of(
                 req("mode", string), opt("customerId", string), opt("customerEmail", string),
                 rep("lineItems", lineItem), opt("currency", string), req("successUrl", string), opt("cancelUrl", string),
-                opt("clientReferenceId", string), rep("metadata", metadataEntry))),
+                opt("clientReferenceId", string), rep("metadata", metadataEntry),
+                req("automaticTax", bool), req("taxIdCollection", bool),
+                opt("customerUpdateAddress", string), opt("customerUpdateName", string))),
 
             record(CREATE_BILLING_PORTAL_SESSION_REQUEST, List.of(
                 req("customerId", string), opt("returnUrl", string), opt("configurationId", string))),
 
             record(CREATE_SUBSCRIPTION_REQUEST, List.of(
                 req("customerId", string), rep("items", lineItem), opt("collectionMethod", string),
-                req("daysUntilDue", int32), rep("metadata", metadataEntry))),
+                req("daysUntilDue", int32), rep("metadata", metadataEntry), req("automaticTax", bool))),
 
             record(CANCEL_SUBSCRIPTION_REQUEST, List.of(
                 req("subscriptionId", string), req("cancelAtPeriodEnd", bool), req("prorate", bool))),
@@ -147,7 +159,7 @@ public final class StripeProtocolTypeContributor implements ProtocolTypeContribu
             record(CREATE_INVOICE_REQUEST, List.of(
                 req("customerId", string), opt("subscriptionId", string), opt("collectionMethod", string),
                 req("daysUntilDue", int32), opt("description", string), req("autoAdvance", bool),
-                rep("metadata", metadataEntry))),
+                rep("metadata", metadataEntry), req("automaticTax", bool))),
 
             record(FINALIZE_INVOICE_REQUEST, List.of(
                 req("invoiceId", string), req("autoAdvance", bool))),

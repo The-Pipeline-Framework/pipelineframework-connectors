@@ -12,7 +12,8 @@ public record StripeCreateInvoiceRequest(
     int daysUntilDue,
     String description,
     boolean autoAdvance,
-    List<StripeMetadataEntry> metadata
+    List<StripeMetadataEntry> metadata,
+    boolean automaticTax
 ) {
     public StripeCreateInvoiceRequest {
         customerId = StripeValues.requireNonBlank(customerId, "customerId");
@@ -23,5 +24,17 @@ public record StripeCreateInvoiceRequest(
         }
         description = StripeValues.optionalFreeText(description);
         metadata = StripeValues.immutableMetadata(metadata);
+    }
+
+    public StripeCreateInvoiceRequest(
+        String customerId,
+        String subscriptionId,
+        String collectionMethod,
+        int daysUntilDue,
+        String description,
+        boolean autoAdvance,
+        List<StripeMetadataEntry> metadata
+    ) {
+        this(customerId, subscriptionId, collectionMethod, daysUntilDue, description, autoAdvance, metadata, false);
     }
 }

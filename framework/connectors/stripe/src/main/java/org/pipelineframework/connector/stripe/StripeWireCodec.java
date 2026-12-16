@@ -145,7 +145,9 @@ final class StripeWireCodec {
             text(node, "currency"),
             epochInstant(node, "expires_at"),
             node.path("livemode").asBoolean(false),
-            metadata(node.path("metadata")));
+            metadata(node.path("metadata")),
+            node.path("amount_subtotal").asLong(0L),
+            node.path("total_details").path("amount_tax").asLong(0L));
     }
 
     static StripeBillingPortalSession decodeBillingPortalSession(JsonNode node) {
@@ -206,6 +208,9 @@ final class StripeWireCodec {
         if (subscriptionId == null) {
             subscriptionId = idOrObjectId(node.path("parent").path("subscription_details"), "subscription");
         }
+        long subtotalMinor = node.hasNonNull("subtotal_excluding_tax")
+            ? node.path("subtotal_excluding_tax").asLong(0L)
+            : node.path("subtotal").asLong(0L);
         return new StripeInvoice(
             requireText(node, "id"),
             idOrObjectId(node, "customer"),
@@ -220,7 +225,32 @@ final class StripeWireCodec {
             text(node, "currency"),
             epochInstant(node, "created"),
             node.path("livemode").asBoolean(false),
-            metadata(node.path("metadata")));
+            metadata(node.path("metadata")),
+            subtotalMinor,
+            extractInvoiceTaxMinor(node));
+    }
+
+    static long extractInvoiceTaxMinor(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return 0L;
+        }
+        JsonNode taxNode = node.get("tax");
+        if (taxNode != null && taxNode.isNumber()) {
+            return taxNode.asLong(0L);
+        }
+        // Stripe Basil (2025+) exposes invoice taxes under total_taxes[].amount (or total_tax_amounts[].amount)
+        JsonNode totalTaxes = node.path("total_taxes");
+        if (!totalTaxes.isArray() || totalTaxes.isEmpty()) {
+            totalTaxes = node.path("total_tax_amounts");
+        }
+        if (totalTaxes.isArray()) {
+            long sum = 0L;
+            for (JsonNode entry : totalTaxes) {
+                sum = Math.addExact(sum, entry.path("amount").asLong(0L));
+            }
+            return sum;
+        }
+        return 0L;
     }
 
     static StripeInvoicePage decodeInvoicePage(JsonNode node) {

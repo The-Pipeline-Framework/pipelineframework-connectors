@@ -17,6 +17,7 @@ public final class StripeWebhookDecoder {
     public static final String EVENT_CHECKOUT_SESSION_COMPLETED = "checkout.session.completed";
     public static final String EVENT_INVOICE_PAID = "invoice.paid";
     public static final String EVENT_INVOICE_PAYMENT_FAILED = "invoice.payment_failed";
+    public static final String EVENT_SUBSCRIPTION_CREATED = "customer.subscription.created";
     public static final String EVENT_SUBSCRIPTION_UPDATED = "customer.subscription.updated";
     public static final String EVENT_SUBSCRIPTION_DELETED = "customer.subscription.deleted";
     public static final String EVENT_CHARGE_REFUNDED = "charge.refunded";
@@ -25,6 +26,7 @@ public final class StripeWebhookDecoder {
         EVENT_CHECKOUT_SESSION_COMPLETED, "CHECKOUT_COMPLETED",
         EVENT_INVOICE_PAID, "INVOICE_PAID",
         EVENT_INVOICE_PAYMENT_FAILED, "INVOICE_PAYMENT_FAILED",
+        EVENT_SUBSCRIPTION_CREATED, "SUBSCRIPTION_CREATED",
         EVENT_SUBSCRIPTION_UPDATED, "SUBSCRIPTION_UPDATED",
         EVENT_SUBSCRIPTION_DELETED, "SUBSCRIPTION_DELETED",
         EVENT_CHARGE_REFUNDED, "CHARGE_REFUNDED"
@@ -69,6 +71,10 @@ public final class StripeWebhookDecoder {
         long amountMinor = extractAmountMinor(eventType, dataObject);
         String currency = StripeWireCodec.text(dataObject, "currency");
         List<StripeMetadataEntry> metadata = StripeWireCodec.metadata(dataObject.path("metadata"));
+        String clientReferenceId = StripeWireCodec.text(dataObject, "client_reference_id");
+        int attemptCount = Math.max(0, dataObject.path("attempt_count").asInt(0));
+        long subtotalMinor = extractSubtotalMinor(eventType, dataObject);
+        long taxMinor = extractTaxMinor(eventType, dataObject);
 
         return new StripeWebhookEvent(
             eventId,
@@ -85,11 +91,17 @@ public final class StripeWebhookDecoder {
             status,
             amountMinor,
             currency,
-            metadata);
+            metadata,
+            clientReferenceId,
+            attemptCount,
+            subtotalMinor,
+            taxMinor);
     }
 
     private static String extractSubscriptionId(String eventType, JsonNode obj) {
-        if (EVENT_SUBSCRIPTION_UPDATED.equals(eventType) || EVENT_SUBSCRIPTION_DELETED.equals(eventType)) {
+        if (EVENT_SUBSCRIPTION_CREATED.equals(eventType)
+            || EVENT_SUBSCRIPTION_UPDATED.equals(eventType)
+            || EVENT_SUBSCRIPTION_DELETED.equals(eventType)) {
             return StripeWireCodec.text(obj, "id");
         }
         String direct = StripeWireCodec.idOrObjectId(obj, "subscription");
@@ -129,6 +141,25 @@ public final class StripeWebhookDecoder {
             case EVENT_INVOICE_PAYMENT_FAILED -> obj.path("amount_due").asLong(0L);
             case EVENT_CHARGE_REFUNDED -> obj.path("amount_refunded").asLong(obj.path("amount").asLong(0L));
             default -> obj.path("amount").asLong(0L);
+        };
+    }
+
+    private static long extractSubtotalMinor(String eventType, JsonNode obj) {
+        return switch (eventType) {
+            case EVENT_CHECKOUT_SESSION_COMPLETED -> obj.path("amount_subtotal").asLong(0L);
+            case EVENT_INVOICE_PAID, EVENT_INVOICE_PAYMENT_FAILED ->
+                obj.hasNonNull("subtotal_excluding_tax")
+                    ? obj.path("subtotal_excluding_tax").asLong(0L)
+                    : obj.path("subtotal").asLong(0L);
+            default -> 0L;
+        };
+    }
+
+    private static long extractTaxMinor(String eventType, JsonNode obj) {
+        return switch (eventType) {
+            case EVENT_CHECKOUT_SESSION_COMPLETED -> obj.path("total_details").path("amount_tax").asLong(0L);
+            case EVENT_INVOICE_PAID, EVENT_INVOICE_PAYMENT_FAILED -> StripeWireCodec.extractInvoiceTaxMinor(obj);
+            default -> 0L;
         };
     }
 }
