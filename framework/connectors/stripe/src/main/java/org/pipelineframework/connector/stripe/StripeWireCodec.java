@@ -208,9 +208,6 @@ final class StripeWireCodec {
         if (subscriptionId == null) {
             subscriptionId = idOrObjectId(node.path("parent").path("subscription_details"), "subscription");
         }
-        long subtotalMinor = node.hasNonNull("subtotal_excluding_tax")
-            ? node.path("subtotal_excluding_tax").asLong(0L)
-            : node.path("subtotal").asLong(0L);
         return new StripeInvoice(
             requireText(node, "id"),
             idOrObjectId(node, "customer"),
@@ -226,8 +223,47 @@ final class StripeWireCodec {
             epochInstant(node, "created"),
             node.path("livemode").asBoolean(false),
             metadata(node.path("metadata")),
-            subtotalMinor,
+            extractInvoiceSubtotalExcludingTaxMinor(node),
             extractInvoiceTaxMinor(node));
+    }
+
+    static long extractInvoiceSubtotalExcludingTaxMinor(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return 0L;
+        }
+        if (node.hasNonNull("subtotal_excluding_tax")) {
+            return node.path("subtotal_excluding_tax").asLong(0L);
+        }
+        long subtotal = node.path("subtotal").asLong(0L);
+        long inclusiveTax = extractInclusiveInvoiceTaxMinor(node);
+        return Math.subtractExact(subtotal, inclusiveTax);
+    }
+
+    static long extractInclusiveInvoiceTaxMinor(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return 0L;
+        }
+        JsonNode totalTaxes = node.path("total_taxes");
+        if (totalTaxes.isArray() && !totalTaxes.isEmpty()) {
+            long sum = 0L;
+            for (JsonNode entry : totalTaxes) {
+                if ("inclusive".equalsIgnoreCase(entry.path("tax_behavior").asString(""))) {
+                    sum = Math.addExact(sum, entry.path("amount").asLong(0L));
+                }
+            }
+            return sum;
+        }
+        JsonNode totalTaxAmounts = node.path("total_tax_amounts");
+        if (totalTaxAmounts.isArray() && !totalTaxAmounts.isEmpty()) {
+            long sum = 0L;
+            for (JsonNode entry : totalTaxAmounts) {
+                if (entry.path("inclusive").asBoolean(false)) {
+                    sum = Math.addExact(sum, entry.path("amount").asLong(0L));
+                }
+            }
+            return sum;
+        }
+        return 0L;
     }
 
     static long extractInvoiceTaxMinor(JsonNode node) {

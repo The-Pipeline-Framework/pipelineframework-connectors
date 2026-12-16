@@ -42,14 +42,21 @@ public record StripeCreateCheckoutSessionRequest(
         } else if (lineItems.isEmpty()) {
             throw new IllegalArgumentException("lineItems must not be empty for checkout mode: " + mode);
         }
+        boolean hasCatalogPrice = false;
+        boolean hasRecurringInlinePrice = false;
         for (StripeLineItem item : lineItems) {
             if (item == null) {
                 throw new IllegalArgumentException("lineItems must not contain null");
             }
-            if ("subscription".equals(mode) && item.priceData() != null && item.priceData().recurringInterval() == null) {
-                throw new IllegalArgumentException(
-                    "recurringInterval is required on inline priceData for subscription checkout mode");
+            if (item.priceId() != null) {
+                hasCatalogPrice = true;
+            } else if (item.priceData() != null && item.priceData().recurringInterval() != null) {
+                hasRecurringInlinePrice = true;
             }
+        }
+        if ("subscription".equals(mode) && !hasCatalogPrice && !hasRecurringInlinePrice) {
+            throw new IllegalArgumentException(
+                "subscription checkout mode requires at least one recurring line item");
         }
         successUrl = StripeValues.requireNonBlank(successUrl, "successUrl");
         cancelUrl = StripeValues.optionalText(cancelUrl);

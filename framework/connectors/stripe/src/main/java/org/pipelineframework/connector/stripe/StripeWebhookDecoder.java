@@ -148,9 +148,7 @@ public final class StripeWebhookDecoder {
         return switch (eventType) {
             case EVENT_CHECKOUT_SESSION_COMPLETED -> obj.path("amount_subtotal").asLong(0L);
             case EVENT_INVOICE_PAID, EVENT_INVOICE_PAYMENT_FAILED ->
-                obj.hasNonNull("subtotal_excluding_tax")
-                    ? obj.path("subtotal_excluding_tax").asLong(0L)
-                    : obj.path("subtotal").asLong(0L);
+                StripeWireCodec.extractInvoiceSubtotalExcludingTaxMinor(obj);
             default -> 0L;
         };
     }

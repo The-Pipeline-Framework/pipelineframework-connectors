@@ -797,6 +797,46 @@ class StripeConnectorWireTest {
         assertEquals(1029L, inv.taxMinor());
         assertEquals("true", requests.get(2).formParams().get("automatic_tax[enabled]"));
 
+        // Mixed subscription basket: recurring monthly plan + one-time inline setup fee is valid in Stripe
+        var setupFee = new StripePriceData("EUR", 1500L, "Onboarding Setup Fee", null, "exclusive", "txcd_10103001");
+        var mixedBasketReq = new StripeCreateCheckoutSessionRequest(
+            "subscription",
+            "cus_tax_1",
+            null,
+            List.of(StripeLineItem.ofPriceData(priceData, 1L), StripeLineItem.ofPriceData(setupFee, 1L)),
+            "eur",
+            "https://billing.mokapot.dev/success",
+            "https://billing.mokapot.dev/cancel",
+            "org_eu_1",
+            List.of(),
+            true,
+            false,
+            "auto",
+            null);
+        assertInstanceOf(CommandOutcome.Succeeded.class,
+            dispatch("create.checkout.session", mixedBasketReq, new CommandDispatchIdentity("cmd-mix", "occ-mix", "att-1")));
+        RecordedHttpRequest mixHttp = requests.get(requests.size() - 1);
+        assertEquals("month", mixHttp.formParams().get("line_items[0][price_data][recurring][interval]"));
+        assertEquals("1500", mixHttp.formParams().get("line_items[1][price_data][unit_amount]"));
+        assertFalse(mixHttp.formParams().containsKey("line_items[1][price_data][recurring][interval]"));
+
+        // Inclusive-tax invoice without subtotal_excluding_tax still yields pre-tax subtotalMinor
+        StripeInvoice inclusiveClassic = StripeWireCodec.decodeInvoice(StripeWireCodec.readJson("""
+            {"id":"in_inc_1","customer":"cus_tax_1","status":"paid","amount_due":1200,"amount_paid":1200,
+             "amount_remaining":0,"subtotal":1200,"tax":200,
+             "total_tax_amounts":[{"amount":200,"inclusive":true}],"currency":"eur","livemode":false}
+            """));
+        assertEquals(1000L, inclusiveClassic.subtotalMinor());
+        assertEquals(200L, inclusiveClassic.taxMinor());
+
+        StripeInvoice inclusiveBasil = StripeWireCodec.decodeInvoice(StripeWireCodec.readJson("""
+            {"id":"in_inc_2","customer":"cus_tax_1","status":"paid","amount_due":1200,"amount_paid":1200,
+             "amount_remaining":0,"subtotal":1200,
+             "total_taxes":[{"amount":200,"tax_behavior":"inclusive"}],"currency":"eur","livemode":false}
+            """));
+        assertEquals(1000L, inclusiveBasil.subtotalMinor());
+        assertEquals(200L, inclusiveBasil.taxMinor());
+
         // Validation guards
         assertThrows(IllegalArgumentException.class, () -> new StripeLineItem("price_1", 1L, priceData));
         assertThrows(IllegalArgumentException.class, () -> new StripeLineItem(null, 1L, null));
