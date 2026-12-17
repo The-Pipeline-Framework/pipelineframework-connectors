@@ -71,12 +71,20 @@ public record AsyncApiReplyPin(
         return headerPointer(correlationIdLocation);
     }
 
+    public Optional<String> headerCorrelationName() {
+        return headerCorrelationPointer().map(AsyncApiReplyPin::decodeHeaderPointerName);
+    }
+
     public Optional<String> payloadAddressPointer() {
         return addressLocation.flatMap(AsyncApiReplyPin::payloadPointer);
     }
 
     public Optional<String> headerAddressPointer() {
         return addressLocation.flatMap(AsyncApiReplyPin::headerPointer);
+    }
+
+    public Optional<String> headerAddressName() {
+        return headerAddressPointer().map(AsyncApiReplyPin::decodeHeaderPointerName);
     }
 
     public static Optional<String> payloadPointer(String expression) {
@@ -89,18 +97,35 @@ public record AsyncApiReplyPin(
             ? Optional.of(expression.substring("$message.header#".length())) : Optional.empty();
     }
 
+    public static String decodeHeaderPointerName(String pointer) {
+        String raw = Objects.requireNonNull(pointer, "header pointer must not be null");
+        if (!raw.startsWith("/") || raw.length() < 2 || raw.indexOf('/', 1) >= 0) {
+            throw new IllegalArgumentException("AsyncAPI header pointer must be a single top-level segment: " + raw);
+        }
+        String segment = raw.substring(1);
+        if (segment.contains("~1")) {
+            throw new IllegalArgumentException("AsyncAPI header pointer must not decode to '/': " + raw);
+        }
+        String decoded = segment.replace("~0", "~");
+        if (!decoded.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}")) {
+            throw new IllegalArgumentException("invalid AsyncAPI header name decoded from pointer: " + decoded);
+        }
+        return decoded;
+    }
+
     public static String validateRuntimeExpression(String raw, String label) {
         String value = requireText(raw, "AsyncAPI " + label);
-        String pointer;
         if (value.startsWith("$message.header#")) {
-            pointer = value.substring("$message.header#".length());
+            String pointer = value.substring("$message.header#".length());
+            AsyncApiChannelBindingPin.validateObjectPointer(pointer, label);
+            decodeHeaderPointerName(pointer);
         } else if (value.startsWith("$message.payload#")) {
-            pointer = value.substring("$message.payload#".length());
+            String pointer = value.substring("$message.payload#".length());
+            AsyncApiChannelBindingPin.validateObjectPointer(pointer, label);
         } else {
             throw new IllegalArgumentException(
                 "AsyncAPI " + label + " must start with $message.header#/ or $message.payload#/: " + raw);
         }
-        AsyncApiChannelBindingPin.validateObjectPointer(pointer, label);
         return value;
     }
 

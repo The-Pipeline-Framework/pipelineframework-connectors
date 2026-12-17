@@ -128,7 +128,7 @@ public record AsyncApiOperationPin(
                 throw new IllegalArgumentException("AsyncAPI reply pin must be required");
             }
         }
-        validateRuntimeCollisions(headerSources, providerIdempotencyKey, reply, payloadSchema);
+        validateRuntimeCollisions(headerSources, cloudEvents, providerIdempotencyKey, reply, payloadSchema);
         sourceFingerprint = digest(sourceFingerprint, "AsyncAPI sourceFingerprint");
         operationFingerprint = digest(operationFingerprint, "AsyncAPI operationFingerprint");
         String expected = fingerprint(operation, majorVersion, inputType, outputType, channel, message, payloadFormat,
@@ -238,26 +238,42 @@ public record AsyncApiOperationPin(
 
     private static void validateRuntimeCollisions(
         Map<String, String> headerSources,
+        AsyncApiCloudEventsPin cloudEvents,
         Optional<AsyncApiIdempotencyKeyPin> idempotencyKey,
         Optional<AsyncApiReplyPin> reply,
         AsyncApiWireSchema payloadSchema
     ) {
         Set<String> reservedHeaders = new LinkedHashSet<>();
+        if (cloudEvents.mode() == AsyncApiCloudEventsPin.Mode.BINARY) {
+            reservedHeaders.add("ce-specversion");
+            reservedHeaders.add("ce-id");
+            reservedHeaders.add("ce-type");
+            reservedHeaders.add("ce-source");
+            reservedHeaders.add("ce-time");
+            if (cloudEvents.subjectPath().isPresent()) {
+                reservedHeaders.add("ce-subject");
+            }
+        }
         idempotencyKey.filter(k -> k.location() == AsyncApiIdempotencyKeyPin.Location.HEADER)
             .flatMap(AsyncApiIdempotencyKeyPin::target)
-            .ifPresent(name -> reservedHeaders.add(name.toLowerCase(Locale.ROOT)));
-        reply.flatMap(AsyncApiReplyPin::headerCorrelationPointer)
-            .map(pointer -> pointer.substring(1).toLowerCase(Locale.ROOT))
+            .map(name -> name.toLowerCase(Locale.ROOT))
             .ifPresent(name -> {
                 if (!reservedHeaders.add(name)) {
-                    throw new IllegalArgumentException("reply correlationId header collides with idempotency header");
+                    throw new IllegalArgumentException("idempotency header collides with reserved framing header: " + name);
                 }
             });
-        reply.flatMap(AsyncApiReplyPin::headerAddressPointer)
-            .map(pointer -> pointer.substring(1).toLowerCase(Locale.ROOT))
+        reply.flatMap(AsyncApiReplyPin::headerCorrelationName)
+            .map(name -> name.toLowerCase(Locale.ROOT))
             .ifPresent(name -> {
                 if (!reservedHeaders.add(name)) {
-                    throw new IllegalArgumentException("reply address header collides with reserved header");
+                    throw new IllegalArgumentException("reply correlationId header collides with reserved header: " + name);
+                }
+            });
+        reply.flatMap(AsyncApiReplyPin::headerAddressName)
+            .map(name -> name.toLowerCase(Locale.ROOT))
+            .ifPresent(name -> {
+                if (!reservedHeaders.add(name)) {
+                    throw new IllegalArgumentException("reply address header collides with reserved header: " + name);
                 }
             });
         for (String authoredHeader : headerSources.keySet()) {

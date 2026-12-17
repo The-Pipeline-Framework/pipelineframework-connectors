@@ -89,11 +89,12 @@ public final class AsyncApiReplyAdmissionService {
         AsyncApiReplyPin pin = pinOpt.orElseThrow();
 
         JsonNode parsed;
+        boolean structuredCloudEvents = isStructuredCloudEvents(pin, boundedHeaders);
         String token;
         try {
             parsed = Objects.requireNonNull(PipelineJson.mapper().reader()
                 .with(tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(rawBody));
-            token = extractToken(pin, boundedHeaders, parsed);
+            token = extractToken(pin, boundedHeaders, parsed, structuredCloudEvents);
             if (token.isBlank() || token.length() > MAX_TOKEN_LENGTH) {
                 return Uni.createFrom().item(AsyncApiReplyDisposition.REJECT);
             }
@@ -103,7 +104,7 @@ public final class AsyncApiReplyAdmissionService {
 
         return admission.resolveCallback(token)
             .chain(record -> authenticateAndComplete(record, pin, operationId, operationMajorVersion, token,
-                boundedHeaders, rawBody, parsed, securityTargetLocation, loader))
+                boundedHeaders, rawBody, parsed, structuredCloudEvents, securityTargetLocation, loader))
             .onFailure().recoverWithItem(this::classifyFailure);
     }
 
@@ -132,6 +133,7 @@ public final class AsyncApiReplyAdmissionService {
         Map<String, List<String>> headers,
         byte[] rawBody,
         JsonNode parsed,
+        boolean structuredCloudEvents,
         String securityTargetLocation,
         ClassLoader loader
     ) {
@@ -156,7 +158,7 @@ public final class AsyncApiReplyAdmissionService {
             AsyncApiProviderCallbackIngressHandler.toAuthRequirements(pin.security(), securityTargetLocation));
         return admission.authenticate(selection, authRequest, loader)
             .chain(actor -> actor
-                .map(identity -> mapAndComplete(record, descriptor, pin, token, parsed, identity, loader))
+                .map(identity -> mapAndComplete(record, descriptor, pin, token, parsed, structuredCloudEvents, identity, loader))
                 .orElseGet(() -> Uni.createFrom().item(AsyncApiReplyDisposition.REJECT)));
     }
 
@@ -166,6 +168,7 @@ public final class AsyncApiReplyAdmissionService {
         AsyncApiReplyPin pin,
         String token,
         JsonNode parsed,
+        boolean structuredCloudEvents,
         ProviderCallbackActor actor,
         ClassLoader loader
     ) {
@@ -180,7 +183,7 @@ public final class AsyncApiReplyAdmissionService {
         }
         Object canonical;
         try {
-            JsonNode wire = AsyncApiProviderCallbackIngressHandler.unwrapPayload(parsed, false);
+            JsonNode wire = AsyncApiProviderCallbackIngressHandler.unwrapPayload(parsed, structuredCloudEvents);
             AsyncApiWireValueValidator.validate(wire, pin.payloadSchema());
             canonical = representations.fromWire(pin.payloadMappingKey(), wire, callbackType);
         } catch (Exception failure) {
@@ -208,13 +211,29 @@ public final class AsyncApiReplyAdmissionService {
         return AsyncApiReplyDisposition.RETRY;
     }
 
+    private static boolean isStructuredCloudEvents(AsyncApiReplyPin pin, Map<String, List<String>> headers) {
+        if ("application/cloudevents+json".equalsIgnoreCase(pin.contentType())) {
+            return true;
+        }
+        return headers.entrySet().stream()
+            .filter(entry -> "content-type".equalsIgnoreCase(entry.getKey()))
+            .flatMap(entry -> entry.getValue().stream())
+            .anyMatch(value -> {
+                String normalized = value.toLowerCase(Locale.ROOT).trim();
+                int semi = normalized.indexOf(';');
+                String essence = semi >= 0 ? normalized.substring(0, semi).trim() : normalized;
+                return "application/cloudevents+json".equals(essence);
+            });
+    }
+
     private static String extractToken(
         AsyncApiReplyPin pin,
         Map<String, List<String>> headers,
-        JsonNode parsed
+        JsonNode parsed,
+        boolean structuredCloudEvents
     ) {
-        if (pin.headerCorrelationPointer().isPresent()) {
-            String headerName = pin.headerCorrelationPointer().orElseThrow().substring(1);
+        if (pin.headerCorrelationName().isPresent()) {
+            String headerName = pin.headerCorrelationName().orElseThrow();
             List<String> values = headers.get(headerName);
             if (values == null) {
                 String lower = headerName.toLowerCase(Locale.ROOT);
@@ -230,7 +249,7 @@ public final class AsyncApiReplyAdmissionService {
             return values.getFirst().trim();
         }
         String pointer = pin.payloadCorrelationPointer().orElseThrow();
-        JsonNode wire = AsyncApiProviderCallbackIngressHandler.unwrapPayload(parsed, false);
+        JsonNode wire = AsyncApiProviderCallbackIngressHandler.unwrapPayload(parsed, structuredCloudEvents);
         JsonNode current = wire;
         for (String raw : pointer.substring(1).split("/", -1)) {
             String field = raw.replace("~1", "/").replace("~0", "~");

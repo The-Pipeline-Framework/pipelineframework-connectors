@@ -131,28 +131,25 @@ public final class AsyncApiProviderCallbackIngressHandler implements ProviderCal
             .map(accepted -> ProviderCallbackIngressResult.accepted(status));
     }
 
-    static JsonNode unwrapPayload(JsonNode parsed, boolean requireCloudEventsEnvelope) {
-        if (!parsed.isObject()) {
-            if (requireCloudEventsEnvelope) {
-                throw new IllegalArgumentException("CloudEvents envelope must be a JSON object");
-            }
+    static JsonNode unwrapPayload(JsonNode parsed, boolean structuredCloudEvents) {
+        if (!structuredCloudEvents) {
             return parsed;
         }
-        boolean looksLikeCloudEvents = parsed.has("specversion") && parsed.has("type")
+        if (!parsed.isObject()) {
+            throw new IllegalArgumentException("CloudEvents envelope must be a JSON object");
+        }
+        boolean hasRequired = parsed.has("specversion") && parsed.has("type")
             && parsed.has("source") && parsed.has("id") && parsed.has("data");
-        if (requireCloudEventsEnvelope && !looksLikeCloudEvents) {
+        if (!hasRequired) {
             throw new IllegalArgumentException("application/cloudevents+json reply missing required CloudEvents fields");
         }
-        if (looksLikeCloudEvents) {
-            if (parsed.path("specversion").asString("").isBlank()
-                || parsed.path("id").asString("").isBlank()
-                || parsed.path("type").asString("").isBlank()
-                || parsed.path("source").asString("").isBlank()) {
-                throw new IllegalArgumentException("CloudEvents envelope attributes must be non-blank strings");
-            }
-            return parsed.get("data");
+        if (parsed.path("specversion").asString("").isBlank()
+            || parsed.path("id").asString("").isBlank()
+            || parsed.path("type").asString("").isBlank()
+            || parsed.path("source").asString("").isBlank()) {
+            throw new IllegalArgumentException("CloudEvents envelope attributes must be non-blank strings");
         }
-        return parsed;
+        return parsed.get("data");
     }
 
     static List<ProviderCallbackAuthenticationRequest.SecurityRequirement> toAuthRequirements(

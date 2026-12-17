@@ -2,6 +2,7 @@ package org.pipelineframework.connector.asyncapi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -238,5 +239,68 @@ class AsyncApiReplyIngressTest {
         } finally {
             Thread.currentThread().setContextClassLoader(original);
         }
+    }
+
+    @Test
+    void decodesTildeHeaderPointersRejectsCloudEventsCollisionsAndPreservesPlainJsonObjects() {
+        var reqSchema = new AsyncApiWireSchema("{\"type\":\"object\",\"properties\":{\"orderId\":{\"type\":\"string\"}}}");
+        var replySchema = new AsyncApiWireSchema("""
+            {"type":"object","properties":{"approved":{"type":"boolean"},"reason":{"type":"string"}},"required":["approved","reason"],"additionalProperties":false}
+            """);
+        // 1. ~0 header pointer decodes to '~' in projector; ~1 is rejected because '/' is invalid in headers
+        var tildeReply = new AsyncApiReplyPin(
+            "risk.reply", "credit.risk.request", 1,
+            "$message.header#/x~0token", Optional.empty(),
+            AsyncApiReplyPin.CorrelationCarrier.SIGNED_RESUME_TOKEN, "application/json",
+            replySchema, "asyncapi.risk.reply", RiskDecision.class.getName(),
+            AsyncApiSecurityConstraint.none(), Optional.empty(), true, SHA);
+        assertEquals(Optional.of("x~token"), tildeReply.headerCorrelationName());
+        var tildePin = new AsyncApiOperationPin(
+            "credit.risk.request", 1, "RiskRequest", "Receipt", "riskReq", "riskMsg", "application/json",
+            new AsyncApiChannelBindingPin("sqs", Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()),
+            AsyncApiCloudEventsPin.none(), reqSchema, "asyncapi.risk.req", Optional.empty(), Map.of(),
+            AsyncApiSecurityConstraint.none(), Optional.empty(),
+            new AsyncApiAckPin(CommandMachineConfirmation.PROVIDER_ACKNOWLEDGED, "asyncapi.receipt", AsyncApiAckPin.DEFAULT_RECEIPT_SCHEMA),
+            Optional.of(tildeReply), SHA);
+        var projected = AsyncApiMessageProjector.project(
+            tildePin,
+            AsyncApiPinnedJson.parse("{\"orderId\":\"ord-3\"}"),
+            AsyncApiPinnedJson.parse("{\"orderId\":\"ord-3\"}"),
+            new DummyConn("sqs", Set.of(), Optional.empty()),
+            new AsyncApiProviderConfiguration(new ConnectionRef("risk-sqs"), Optional.empty(), Optional.empty()),
+            Optional.of(new CommandDispatchIdentity("c3", "o3", "a3")),
+            Optional.of(ConnectorCallbackContext.forMessageReply("risk.reply", "corr-3", "tok-3", Optional.empty())),
+            ConnectorExecutionContext.empty());
+        assertEquals("tok-3", projected.headers().get("x~token"));
+
+        assertThrows(IllegalArgumentException.class, () -> new AsyncApiReplyPin(
+            "risk.reply", "credit.risk.request", 1,
+            "$message.header#/x~1token", Optional.empty(),
+            AsyncApiReplyPin.CorrelationCarrier.SIGNED_RESUME_TOKEN, "application/json",
+            replySchema, "asyncapi.risk.reply", RiskDecision.class.getName(),
+            AsyncApiSecurityConstraint.none(), Optional.empty(), true, SHA));
+
+        // 2. BINARY CloudEvents framing cannot collide with reply correlation header ce-id
+        var collidingReply = new AsyncApiReplyPin(
+            "risk.reply", "credit.risk.request", 1,
+            "$message.header#/ce-id", Optional.empty(),
+            AsyncApiReplyPin.CorrelationCarrier.SIGNED_RESUME_TOKEN, "application/json",
+            replySchema, "asyncapi.risk.reply", RiskDecision.class.getName(),
+            AsyncApiSecurityConstraint.none(), Optional.empty(), true, SHA);
+        assertThrows(IllegalArgumentException.class, () -> new AsyncApiOperationPin(
+            "credit.risk.request", 1, "RiskRequest", "Receipt", "riskReq", "riskMsg", "application/json",
+            new AsyncApiChannelBindingPin("http", Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.of("/risk")),
+            new AsyncApiCloudEventsPin(AsyncApiCloudEventsPin.Mode.BINARY, Optional.of("1.0"),
+                Optional.of("com.acme.risk"), Optional.of("urn:acme"), Optional.empty()),
+            reqSchema, "asyncapi.risk.req", Optional.empty(), Map.of(),
+            AsyncApiSecurityConstraint.none(), Optional.empty(),
+            new AsyncApiAckPin(CommandMachineConfirmation.PROVIDER_ACKNOWLEDGED, "asyncapi.receipt", AsyncApiAckPin.DEFAULT_RECEIPT_SCHEMA),
+            Optional.of(collidingReply), SHA));
+
+        // 3. Plain JSON object with CloudEvents-like property names is NOT unwrapped unless explicitly framed
+        var plainJson = AsyncApiPinnedJson.parse(
+            "{\"specversion\":\"domain-v1\",\"type\":\"report\",\"source\":\"sensor\",\"id\":\"1\",\"data\":{}}");
+        assertEquals(plainJson, AsyncApiProviderCallbackIngressHandler.unwrapPayload(plainJson, false));
+        assertEquals(AsyncApiPinnedJson.parse("{}"), AsyncApiProviderCallbackIngressHandler.unwrapPayload(plainJson, true));
     }
 }
