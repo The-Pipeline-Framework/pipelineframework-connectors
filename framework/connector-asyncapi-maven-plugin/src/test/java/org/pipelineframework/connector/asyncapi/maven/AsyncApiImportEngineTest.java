@@ -318,7 +318,7 @@ class AsyncApiImportEngineTest {
             Files.deleteIfExists(outside);
         }
 
-        // 2. Exponential acyclic $ref diamond DAG is rejected by expanded node budget
+        // 2. Wide, shallow schema fan-out exceeds expanded node budget (16,384) well below max depth (32)
         StringBuilder dag = new StringBuilder("""
             asyncapi: 3.0.0
             info: {title: Bomb, version: '1'}
@@ -326,7 +326,7 @@ class AsyncApiImportEngineTest {
               ch:
                 messages:
                   m:
-                    payload: {$ref: '#/components/schemas/L0'}
+                    payload: {$ref: '#/components/schemas/Root'}
             operations:
               sendM:
                 action: send
@@ -334,21 +334,26 @@ class AsyncApiImportEngineTest {
                 messages: [{$ref: '#/channels/ch/messages/m'}]
             components:
               schemas:
+                Root:
+                  type: object
+                  properties:
             """);
-        for (int i = 0; i < 16; i++) {
-            dag.append("    L").append(i)
-                .append(": {type: object, properties: {a: {$ref: '#/components/schemas/L").append(i + 1)
-                .append("'}, b: {$ref: '#/components/schemas/L").append(i + 1).append("'}}}\n");
+        for (int i = 0; i < 200; i++) {
+            dag.append("        p").append(i).append(": {$ref: '#/components/schemas/Leaf'}\n");
         }
-        dag.append("    L16: {type: string}\n");
+        dag.append("    Leaf:\n      type: object\n      properties:\n");
+        for (int i = 0; i < 100; i++) {
+            dag.append("        f").append(i).append(": {type: string}\n");
+        }
         Path bombSpec = directory.resolve("bomb.yaml");
         Files.writeString(bombSpec, dag.toString());
         var bombClosure = AsyncApiContractClosure.load(bombSpec);
-        assertThrows(IllegalArgumentException.class, () -> bombClosure.resolveFully(
+        var nodeLimitEx = assertThrows(IllegalArgumentException.class, () -> bombClosure.resolveFully(
             bombClosure.rootNode().path("channels").path("ch").path("messages").path("m").path("payload"),
             bombClosure.root()));
+        assertTrue(nodeLimitEx.getMessage().contains("expansion exceeds node limit"), nodeLimitEx.getMessage());
 
-        // 3. External message & external trait relative $refs + %20/array-index pointers + const:null + reply guards + httpApiKey
+        // 3. External channel + message & trait relative $refs + %20/array-index pointers + nested const/enum null + property named enum + reply guards + httpApiKey
         Path extDir = directory.resolve("external-refs");
         Files.createDirectories(extDir.resolve("messages"));
         Files.createDirectories(extDir.resolve("traits"));
@@ -359,6 +364,10 @@ class AsyncApiImportEngineTest {
                   properties:
                     orderId: {type: string}
                     nullableTag: {const: null}
+                    nestedConst: {const: {a: null}}
+                    enum:
+                      type: string
+                      description: null
                   required: [orderId]
                   additionalProperties: false
             ReplyPayload:
@@ -383,14 +392,17 @@ class AsyncApiImportEngineTest {
               correlationId: {location: '$message.header#/X-Correlation-Id'}
               payload: {$ref: './payloads.yaml#/ReplyPayload'}
             """);
+        Files.writeString(extDir.resolve("channels.yaml"), """
+            orders:
+              messages:
+                orderCreated: {$ref: './messages/order-msg.yaml#/orderMsg'}
+            """);
         Path extSpec = extDir.resolve("asyncapi.yaml");
         Files.writeString(extSpec, """
             asyncapi: 3.0.0
             info: {title: External, version: '1'}
             channels:
-              orders:
-                messages:
-                  orderCreated: {$ref: './messages/order-msg.yaml#/orderMsg'}
+              orders: {$ref: './channels.yaml#/orders'}
               otherOrders:
                 messages:
                   orderCreated:
@@ -471,6 +483,9 @@ class AsyncApiImportEngineTest {
         var pin = AsyncApiOperationCatalog.read(resource(imported, "asyncapi-operations.json")).operations().getFirst();
         assertTrue(pin.payloadSchema().node().path("properties").path("nullableTag").has("const"));
         assertTrue(pin.payloadSchema().node().path("properties").path("nullableTag").get("const").isNull());
+        assertTrue(pin.payloadSchema().node().path("properties").path("nestedConst").path("const").has("a"));
+        assertTrue(pin.payloadSchema().node().path("properties").path("nestedConst").path("const").get("a").isNull());
+        assertFalse(pin.payloadSchema().node().path("properties").path("enum").has("description"));
         assertEquals(java.util.Optional.of("header"), pin.security().requirements().getFirst().in());
         assertEquals(java.util.Optional.of("X-Out-Key"), pin.security().requirements().getFirst().name());
         assertEquals("inboundWebhookKey", pin.reply().orElseThrow().security().requirements().getFirst().scheme());

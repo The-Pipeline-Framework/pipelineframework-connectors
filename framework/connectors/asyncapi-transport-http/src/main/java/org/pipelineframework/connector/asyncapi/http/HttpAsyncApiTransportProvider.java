@@ -168,11 +168,26 @@ public final class HttpAsyncApiTransportProvider implements AsyncApiTransportPro
         material.headers().forEach((name, values) -> putHeader(headers, name, values));
         if (!material.cookies().isEmpty()) {
             List<String> cookiePairs = new ArrayList<>();
-            material.cookies().forEach((name, values) -> values.forEach(value ->
-                cookiePairs.add(encodeComponent(name) + "=" + encodeComponent(value))));
+            material.cookies().forEach((name, values) -> values.forEach(value -> {
+                validateCookieToken(name, "cookie name");
+                validateCookieValue(value);
+                cookiePairs.add(name + "=" + value);
+            }));
             putHeader(headers, "Cookie", List.of(String.join("; ", cookiePairs)));
         }
         return headers;
+    }
+
+    private static void validateCookieToken(String value, String label) {
+        if (!value.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}")) {
+            throw new IllegalArgumentException("invalid AsyncAPI HTTP " + label + ": " + value);
+        }
+    }
+
+    private static void validateCookieValue(String value) {
+        if (!value.matches("[\\x21\\x23-\\x2B\\x2D-\\x3A\\x3C-\\x5B\\x5D-\\x7E]+")) {
+            throw new IllegalArgumentException("AsyncAPI HTTP authorization cookie value contains disallowed RFC 6265 characters");
+        }
     }
 
     private static void putHeader(Map<String, List<String>> headers, String name, List<String> values) {
@@ -226,8 +241,13 @@ public final class HttpAsyncApiTransportProvider implements AsyncApiTransportPro
             throw new IllegalArgumentException("AsyncAPI HTTP baseUri must not contain a query or fragment");
         }
         String base = baseUri.toASCIIString();
-        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        String path = relativePath.orElse("");
+        String path;
+        if (relativePath.isPresent()) {
+            while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+            path = relativePath.orElseThrow();
+        } else {
+            path = "";
+        }
         List<String> queryPairs = new ArrayList<>();
         authQuery.forEach((name, values) -> values.forEach(value ->
             queryPairs.add(encodeComponent(name) + "=" + encodeComponent(value))));

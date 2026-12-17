@@ -242,7 +242,10 @@ final class AsyncApiContractClosure {
             return resolveNode(node, ownerDocument, 0, new LinkedHashSet<>(), new int[] {0});
         }
 
-        /** Follows one single $ref hop without chasing nested $ref targets. */
+        /**
+         * Follows one $ref hop to its target entry without dereferencing the final node itself,
+         * while traversing any intermediate $ref nodes encountered along the pointer path.
+         */
         RefTarget followSingleRef(JsonNode node, Path ownerDocument) {
             if (node == null || !node.isObject() || !node.path("$ref").isString()) {
                 throw new IllegalArgumentException("expected a $ref object");
@@ -257,7 +260,43 @@ final class AsyncApiContractClosure {
                 throw new IllegalArgumentException("AsyncAPI $ref target document is outside closure: " + ref);
             }
             String pointer = split.length == 2 ? split[1] : "";
-            return new RefTarget(followPointer(docRoot, pointer, ref), targetDoc);
+            return followPointerTraversingIntermediateRefs(docRoot, targetDoc, pointer, ref);
+        }
+
+        private RefTarget followPointerTraversingIntermediateRefs(
+            JsonNode root,
+            Path rootDoc,
+            String rawPointer,
+            String originalRef
+        ) {
+            if (rawPointer.isEmpty()) return new RefTarget(root, rootDoc);
+            String pointer = percentDecode(rawPointer, originalRef);
+            if (!pointer.startsWith("/")) {
+                throw new IllegalArgumentException("AsyncAPI $ref fragment must be a JSON Pointer: " + originalRef);
+            }
+            JsonNode current = root;
+            Path currentDoc = rootDoc;
+            String[] segments = pointer.substring(1).split("/", -1);
+            for (String segment : segments) {
+                if (current.isObject() && current.path("$ref").isString()) {
+                    RefTarget intermediate = dereference(current, currentDoc);
+                    current = intermediate.node();
+                    currentDoc = intermediate.document();
+                }
+                String decoded = segment.replace("~1", "/").replace("~0", "~");
+                if (current.isObject() && current.has(decoded)) {
+                    current = current.get(decoded);
+                } else if (current.isArray() && isArrayIndex(decoded)) {
+                    int index = Integer.parseInt(decoded);
+                    if (index >= current.size()) {
+                        throw new IllegalArgumentException("AsyncAPI $ref pointer array index out of bounds: " + originalRef);
+                    }
+                    current = current.get(index);
+                } else {
+                    throw new IllegalArgumentException("AsyncAPI $ref pointer target not found: " + originalRef);
+                }
+            }
+            return new RefTarget(current, currentDoc);
         }
 
         /** Resolves a single $ref node (if present) and returns both its target node and owning document. */

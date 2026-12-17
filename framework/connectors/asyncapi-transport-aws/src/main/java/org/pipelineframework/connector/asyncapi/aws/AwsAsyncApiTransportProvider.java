@@ -1,6 +1,7 @@
 package org.pipelineframework.connector.asyncapi.aws;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -89,7 +90,7 @@ public final class AwsAsyncApiTransportProvider implements AsyncApiTransportProv
         String detail = new String(request.payloadBytes(), StandardCharsets.UTF_8);
         var binding = request.pin().channelBinding();
         PutEventsRequest put = PutEventsRequest.builder()
-            .overrideConfiguration(config -> config.apiCallTimeout(request.sendTimeout()))
+            .overrideConfiguration(config -> config.apiCallTimeout(apiCallTimeout(request.sendTimeout())))
             .entries(PutEventsRequestEntry.builder()
                 .eventBusName(eb.eventBusName())
                 .source(binding.eventSource().orElseThrow())
@@ -141,7 +142,7 @@ public final class AwsAsyncApiTransportProvider implements AsyncApiTransportProv
         request.headers().forEach((name, value) -> attrs.put(name,
             MessageAttributeValue.builder().dataType("String").stringValue(value).build()));
         SendMessageRequest.Builder builder = SendMessageRequest.builder()
-            .overrideConfiguration(config -> config.apiCallTimeout(request.sendTimeout()))
+            .overrideConfiguration(config -> config.apiCallTimeout(apiCallTimeout(request.sendTimeout())))
             .queueUrl(sqs.queueUrl())
             .messageBody(new String(request.payloadBytes(), StandardCharsets.UTF_8))
             .messageAttributes(attrs);
@@ -196,7 +197,7 @@ public final class AwsAsyncApiTransportProvider implements AsyncApiTransportProv
             software.amazon.awssdk.services.sns.model.MessageAttributeValue.builder()
                 .dataType("String").stringValue(value).build()));
         PublishRequest.Builder builder = PublishRequest.builder()
-            .overrideConfiguration(config -> config.apiCallTimeout(request.sendTimeout()))
+            .overrideConfiguration(config -> config.apiCallTimeout(apiCallTimeout(request.sendTimeout())))
             .topicArn(sns.topicArn())
             .message(new String(request.payloadBytes(), StandardCharsets.UTF_8))
             .messageAttributes(attrs);
@@ -237,6 +238,10 @@ public final class AwsAsyncApiTransportProvider implements AsyncApiTransportProv
         } catch (RuntimeException failure) {
             return new AsyncApiPublishResult.Ambiguous("aws-sns-dispatch-ambiguous");
         }
+    }
+
+    private static Duration apiCallTimeout(Duration sendTimeout) {
+        return sendTimeout.compareTo(Duration.ofMillis(1)) < 0 ? Duration.ofMillis(1) : sendTimeout;
     }
 
     private static AsyncApiPublishResult classifyAwsServiceError(String service, AwsServiceException error) {

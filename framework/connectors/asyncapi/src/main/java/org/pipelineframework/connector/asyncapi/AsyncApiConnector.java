@@ -292,30 +292,23 @@ public final class AsyncApiConnector implements ConnectorProvider<AsyncApiProvid
         Collection<? extends AsyncApiTransportProvider<?>> spiProviders
     ) {
         List<AsyncApiTransportProvider<?>> found = new ArrayList<>();
-        Set<Class<?>> seenClasses = new HashSet<>();
-        Set<String> cdiProtocols = new HashSet<>();
+        Set<Class<?>> cdiClasses = new HashSet<>();
+        Set<Class<?>> spiClasses = new HashSet<>();
         for (AsyncApiTransportProvider<?> provider : cdiProviders) {
             Objects.requireNonNull(provider, "AsyncAPI transport provider must not be null");
             found.add(provider);
-            seenClasses.add(provider.getClass());
-            for (String protocol : provider.supportedProtocols()) {
-                cdiProtocols.add(AsyncApiProtocol.normalize(protocol));
-            }
+            cdiClasses.add(provider.getClass());
         }
         for (AsyncApiTransportProvider<?> provider : spiProviders) {
             Objects.requireNonNull(provider, "AsyncAPI transport provider must not be null");
-            if (seenClasses.contains(provider.getClass())) {
+            Class<?> spiClass = provider.getClass();
+            // Deduplicate only when CDI already provides this exact implementation or a client-proxy subclass of it;
+            // unrelated CDI and SPI implementations advertising the same protocol are both retained so indexTransports fails closed.
+            boolean suppliedByCdi = cdiClasses.stream().anyMatch(spiClass::isAssignableFrom);
+            if (suppliedByCdi) {
                 continue;
             }
-            Set<String> spiProtocols = provider.supportedProtocols().stream()
-                .map(AsyncApiProtocol::normalize)
-                .collect(Collectors.toUnmodifiableSet());
-            // Skip ServiceLoader instances whose protocols are already supplied by CDI beans
-            // (including CDI client-proxy subclasses that do not equal the raw implementation class).
-            if (!spiProtocols.isEmpty() && cdiProtocols.containsAll(spiProtocols)) {
-                continue;
-            }
-            if (seenClasses.add(provider.getClass())) {
+            if (spiClasses.add(spiClass)) {
                 found.add(provider);
             }
         }

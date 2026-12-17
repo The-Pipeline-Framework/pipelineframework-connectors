@@ -113,10 +113,16 @@ class HttpAsyncApiTransportProviderTest {
             var seenQuery = new AtomicReference<String>();
             var seenCookie = new AtomicReference<String>();
             var seenApiKeyHeader = new AtomicReference<String>();
+            var seenTrailingPath = new AtomicReference<String>();
             server.createContext("/webhooks/auth", exchange -> {
                 seenQuery.set(exchange.getRequestURI().getRawQuery());
                 seenCookie.set(exchange.getRequestHeaders().getFirst("Cookie"));
                 seenApiKeyHeader.set(exchange.getRequestHeaders().getFirst("X-Api-Key"));
+                exchange.sendResponseHeaders(202, -1);
+                exchange.close();
+            });
+            server.createContext("/webhooks/trailing/", exchange -> {
+                seenTrailingPath.set(exchange.getRequestURI().getRawPath());
                 exchange.sendResponseHeaders(202, -1);
                 exchange.close();
             });
@@ -167,7 +173,7 @@ class HttpAsyncApiTransportProviderTest {
             var terminal = assertInstanceOf(AsyncApiPublishResult.TerminalFailure.class, blocked);
             assertEquals("asyncapi-http-redirects-disallowed", terminal.code());
 
-            // 4. httpApiKey query/cookie/header auth targets are validated and applied.
+            // 4. httpApiKey query/cookie/header auth targets are validated and applied; opaque cookie credentials are preserved verbatim.
             var httpsUri = URI.create("https://127.0.0.1:" + server.getAddress().getPort());
             var capturedConstraint = new AtomicReference<org.pipelineframework.connector.http.HttpSecurityConstraint>();
             HttpAuthorizationProvider authProvider = req -> {
@@ -176,7 +182,7 @@ class HttpAsyncApiTransportProviderTest {
                     new org.pipelineframework.connector.http.HttpAuthorizationMaterial(
                         Map.of("X-Api-Key", List.of("secret-hdr")),
                         Map.of("token", List.of("tok 1")),
-                        Map.of("sid", List.of("c1"))));
+                        Map.of("sid", List.of("a+b/c=="))));
             };
             var authConn = new AsyncApiHttpConnection(
                 new HttpClientConnection(client, baseUri, Set.of(), authProvider));
@@ -204,8 +210,41 @@ class HttpAsyncApiTransportProviderTest {
             assertInstanceOf(AsyncApiPublishResult.Accepted.class, authOk);
             assertEquals("secret-hdr", seenApiKeyHeader.get());
             assertEquals("token=tok%201", seenQuery.get());
-            assertEquals("sid=c1", seenCookie.get());
+            assertEquals("sid=a+b/c==", seenCookie.get());
             assertEquals(3, capturedConstraint.get().requirements().size());
+
+            // 5. Absent relativePathTemplate preserves baseUri trailing slash verbatim.
+            var trailingConn = new AsyncApiHttpConnection(new HttpClientConnection(
+                client, URI.create(baseUri + "/webhooks/trailing/"), Set.of(), HttpAuthorizationProvider.none()));
+            var trailingPin = new AsyncApiOperationPin(
+                "order.trailing", 1, "Order", "Receipt", "orders", "orderCreated", "application/json",
+                new AsyncApiChannelBindingPin("http", Optional.empty(), Optional.empty(), Optional.empty(),
+                    Optional.empty(), Optional.empty()),
+                AsyncApiCloudEventsPin.none(),
+                new AsyncApiWireSchema("{\"type\":\"object\"}"), "asyncapi.order.payload", Optional.empty(), Map.of(),
+                AsyncApiSecurityConstraint.none(), Optional.empty(),
+                new AsyncApiAckPin(CommandMachineConfirmation.PROVIDER_ACKNOWLEDGED, "asyncapi.receipt",
+                    AsyncApiAckPin.DEFAULT_RECEIPT_SCHEMA),
+                Optional.empty(), SHA);
+            var trailingOk = transport.send(new AsyncApiPublishRequest<>(trailingConn, trailingPin,
+                "{}".getBytes(StandardCharsets.UTF_8), "application/json", Map.of(),
+                Optional.empty(), Optional.empty(), Duration.ofSeconds(5), 65536, ConnectorExecutionContext.empty()))
+                .toCompletableFuture().get();
+            assertInstanceOf(AsyncApiPublishResult.Accepted.class, trailingOk);
+            assertEquals("/webhooks/trailing/", seenTrailingPath.get());
+
+            // Invalid cookie syntax fails closed pre-dispatch.
+            HttpAuthorizationProvider badCookieProvider = req -> java.util.concurrent.CompletableFuture.completedStage(
+                new org.pipelineframework.connector.http.HttpAuthorizationMaterial(
+                    Map.of(), Map.of(), Map.of("sid", List.of("bad;cookie"))));
+            var badCookieConn = new AsyncApiHttpConnection(
+                new HttpClientConnection(client, baseUri, Set.of(), badCookieProvider));
+            var badCookieRes = transport.send(new AsyncApiPublishRequest<>(badCookieConn, authPin,
+                "{}".getBytes(StandardCharsets.UTF_8), "application/json", Map.of(),
+                Optional.empty(), Optional.empty(), Duration.ofSeconds(5), 65536, ConnectorExecutionContext.empty()))
+                .toCompletableFuture().get();
+            assertEquals("asyncapi-http-invalid-request",
+                assertInstanceOf(AsyncApiPublishResult.TerminalFailure.class, badCookieRes).code());
 
             // Unauthorized extra header from auth provider fails closed pre-dispatch.
             HttpAuthorizationProvider rogueProvider = req -> java.util.concurrent.CompletableFuture.completedStage(

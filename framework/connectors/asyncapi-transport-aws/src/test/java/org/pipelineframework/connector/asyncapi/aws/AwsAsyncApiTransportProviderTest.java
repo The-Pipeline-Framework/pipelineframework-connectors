@@ -172,14 +172,20 @@ class AwsAsyncApiTransportProviderTest {
         assertEquals("aws-eventbridge-headers-unsupported",
             assertInstanceOf(AsyncApiPublishResult.TerminalFailure.class, badHeaders).code());
 
-        // Timeout propagates via AWS SDK overrideConfiguration.apiCallTimeout().
+        // Timeout propagates via AWS SDK overrideConfiguration.apiCallTimeout(); sub-ms positive durations round up to 1ms.
         var ok = transport.send(req(ebConn, ebPin, "{}", Map.of(),
             Optional.empty(), Optional.empty())).toCompletableFuture().get();
         assertInstanceOf(AsyncApiPublishResult.Accepted.class, ok);
+        var subMsReq = new AsyncApiPublishRequest<AwsAsyncApiConnection>(ebConn, ebPin,
+            "{}".getBytes(StandardCharsets.UTF_8), "application/json", Map.of(), Optional.empty(), Optional.empty(),
+            Duration.ofNanos(1), 65536, ConnectorExecutionContext.empty());
+        assertInstanceOf(AsyncApiPublishResult.Accepted.class, transport.send(subMsReq).toCompletableFuture().get());
         var ebCaptor = ArgumentCaptor.forClass(PutEventsRequest.class);
-        verify(ebClient).putEvents(ebCaptor.capture());
+        verify(ebClient, org.mockito.Mockito.times(2)).putEvents(ebCaptor.capture());
         assertEquals(Optional.of(Duration.ofSeconds(5)),
-            ebCaptor.getValue().overrideConfiguration().flatMap(c -> c.apiCallTimeout()));
+            ebCaptor.getAllValues().get(0).overrideConfiguration().flatMap(c -> c.apiCallTimeout()));
+        assertEquals(Optional.of(Duration.ofMillis(1)),
+            ebCaptor.getAllValues().get(1).overrideConfiguration().flatMap(c -> c.apiCallTimeout()));
 
         // HTTP 408 AwsServiceException maps to Ambiguous, never TerminalFailure.
         when(ebClient.putEvents(any(PutEventsRequest.class))).thenThrow(

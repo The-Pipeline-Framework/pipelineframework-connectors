@@ -51,6 +51,9 @@ final class AsyncApiImportEngine {
     static final String INBOUND_PIN_PATH = AsyncApiInboundEventCatalog.RESOURCE_PATH;
     static final String PROVENANCE_PATH = ConnectorImportWriter.PROVENANCE_RESOURCE_PATH;
     private static final ConnectorProviderId PROVIDER_ID = ConnectorProviderId.of("asyncapi.client");
+    private static final Set<String> SCHEMA_MAP_KEYWORDS = Set.of(
+        "properties", "patternProperties", "$defs", "definitions", "dependentSchemas");
+    private static final Set<String> LITERAL_VALUE_KEYWORDS = Set.of("const", "enum", "default", "examples");
     private static final ObjectMapper JSON = JsonMapper.builder()
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
         .build();
@@ -662,8 +665,16 @@ final class AsyncApiImportEngine {
         if (!value.isObject()) return value.deepCopy();
         ObjectNode result = JSON.createObjectNode();
         value.properties().forEach(entry -> {
-            if (!entry.getValue().isNull() || "const".equals(entry.getKey())) {
-                result.set(entry.getKey(), normalizeSchema(entry.getValue()));
+            String keyword = entry.getKey();
+            JsonNode child = entry.getValue();
+            if (LITERAL_VALUE_KEYWORDS.contains(keyword)) {
+                result.set(keyword, child.deepCopy());
+            } else if (SCHEMA_MAP_KEYWORDS.contains(keyword) && child.isObject()) {
+                ObjectNode mapCopy = JSON.createObjectNode();
+                child.properties().forEach(member -> mapCopy.set(member.getKey(), normalizeSchema(member.getValue())));
+                result.set(keyword, mapCopy);
+            } else if (!child.isNull()) {
+                result.set(keyword, normalizeSchema(child));
             }
         });
         return result;
