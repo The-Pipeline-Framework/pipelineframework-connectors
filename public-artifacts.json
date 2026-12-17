@@ -29,6 +29,12 @@
     {"artifactId": "connector-maven-plugin", "packaging": "maven-plugin"},
     {"artifactId": "connector-mcp-maven-plugin", "packaging": "maven-plugin"},
     {"artifactId": "connector-openapi-maven-plugin", "packaging": "maven-plugin"},
+    {"artifactId": "connector-asyncapi-maven-plugin", "packaging": "maven-plugin"},
+    {"artifactId": "asyncapi-contract", "packaging": "jar"},
+    {"artifactId": "asyncapi-connector", "packaging": "jar"},
+    {"artifactId": "asyncapi-transport-http", "packaging": "jar"},
+    {"artifactId": "asyncapi-transport-aws", "packaging": "jar"},
+    {"artifactId": "representation-provider-asyncapi", "packaging": "jar"},
     {"artifactId": "mcp-contract", "packaging": "jar"},
     {"artifactId": "stripe-connector", "packaging": "jar"}
   ],
