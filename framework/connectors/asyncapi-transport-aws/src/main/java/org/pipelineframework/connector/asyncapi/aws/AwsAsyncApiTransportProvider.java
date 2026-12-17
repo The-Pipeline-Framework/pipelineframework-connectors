@@ -8,7 +8,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.Executors;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import org.pipelineframework.connector.CommandReference;
@@ -36,10 +36,11 @@ public final class AwsAsyncApiTransportProvider implements AsyncApiTransportProv
     private static final int AWS_MAX_MESSAGE_ATTRIBUTES = 10;
     private static final String FIFO_ID_REGEX = "[A-Za-z0-9!#$%&'()*+,\\-./:;<=>?@\\[\\]^_`{|}~]{1,128}";
 
+    private static final Executor VIRTUAL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
     private final Executor blockingExecutor;
 
     public AwsAsyncApiTransportProvider() {
-        this(ForkJoinPool.commonPool());
+        this(VIRTUAL_EXECUTOR);
     }
 
     AwsAsyncApiTransportProvider(Executor blockingExecutor) {
@@ -82,9 +83,13 @@ public final class AwsAsyncApiTransportProvider implements AsyncApiTransportProv
         AwsAsyncApiConnection.EventBridge eb,
         AsyncApiPublishRequest<AwsAsyncApiConnection> request
     ) {
+        if (!request.headers().isEmpty()) {
+            return new AsyncApiPublishResult.TerminalFailure("aws-eventbridge-headers-unsupported");
+        }
         String detail = new String(request.payloadBytes(), StandardCharsets.UTF_8);
         var binding = request.pin().channelBinding();
         PutEventsRequest put = PutEventsRequest.builder()
+            .overrideConfiguration(config -> config.apiCallTimeout(request.sendTimeout()))
             .entries(PutEventsRequestEntry.builder()
                 .eventBusName(eb.eventBusName())
                 .source(binding.eventSource().orElseThrow())
@@ -136,6 +141,7 @@ public final class AwsAsyncApiTransportProvider implements AsyncApiTransportProv
         request.headers().forEach((name, value) -> attrs.put(name,
             MessageAttributeValue.builder().dataType("String").stringValue(value).build()));
         SendMessageRequest.Builder builder = SendMessageRequest.builder()
+            .overrideConfiguration(config -> config.apiCallTimeout(request.sendTimeout()))
             .queueUrl(sqs.queueUrl())
             .messageBody(new String(request.payloadBytes(), StandardCharsets.UTF_8))
             .messageAttributes(attrs);
@@ -190,6 +196,7 @@ public final class AwsAsyncApiTransportProvider implements AsyncApiTransportProv
             software.amazon.awssdk.services.sns.model.MessageAttributeValue.builder()
                 .dataType("String").stringValue(value).build()));
         PublishRequest.Builder builder = PublishRequest.builder()
+            .overrideConfiguration(config -> config.apiCallTimeout(request.sendTimeout()))
             .topicArn(sns.topicArn())
             .message(new String(request.payloadBytes(), StandardCharsets.UTF_8))
             .messageAttributes(attrs);
@@ -236,6 +243,9 @@ public final class AwsAsyncApiTransportProvider implements AsyncApiTransportProv
         int status = error.statusCode();
         String code = error.awsErrorDetails() != null && error.awsErrorDetails().errorCode() != null
             ? error.awsErrorDetails().errorCode() : "";
+        if (status == 408) {
+            return new AsyncApiPublishResult.Ambiguous("aws-" + service + "-ambiguous");
+        }
         if (status == 429 || status == 503 || error.isThrottlingException()
             || "ThrottlingException".equals(code) || "RequestThrottled".equals(code)
             || "ServiceUnavailable".equals(code)) {

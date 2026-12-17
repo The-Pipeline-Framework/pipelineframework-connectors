@@ -7,6 +7,7 @@ import java.util.HexFormat;
 import java.util.TreeMap;
 
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.SerializationFeature;
@@ -16,6 +17,7 @@ import tools.jackson.databind.json.JsonMapper;
 public final class AsyncApiPinnedJson {
     public static final int MAX_RESOURCE_BYTES = 4 * 1024 * 1024;
     private static final ObjectMapper JSON = JsonMapper.builder()
+        .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
         .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
         .build();
 

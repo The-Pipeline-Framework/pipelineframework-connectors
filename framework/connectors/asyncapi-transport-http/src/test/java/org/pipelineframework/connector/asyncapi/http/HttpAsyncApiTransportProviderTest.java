@@ -88,6 +88,142 @@ class HttpAsyncApiTransportProviderTest {
         assertInstanceOf(AsyncApiPublishResult.Ambiguous.class, err500);
     }
 
+    @Test
+    void enforcesNoRedirectsClassifies408AsAmbiguousAndAppliesHttpApiKeyAuth() throws Exception {
+        // 1. Live 307 cross-origin redirect never touches the redirect target server.
+        HttpServer redirectTarget = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var redirectHits = new java.util.concurrent.atomic.AtomicInteger();
+        redirectTarget.createContext("/steal", exchange -> {
+            redirectHits.incrementAndGet();
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        redirectTarget.start();
+        try {
+            server.createContext("/webhooks/redirect", exchange -> {
+                exchange.getResponseHeaders().set("Location",
+                    "http://127.0.0.1:" + redirectTarget.getAddress().getPort() + "/steal");
+                exchange.sendResponseHeaders(307, -1);
+                exchange.close();
+            });
+            server.createContext("/webhooks/timeout", exchange -> {
+                exchange.sendResponseHeaders(408, -1);
+                exchange.close();
+            });
+            var seenQuery = new AtomicReference<String>();
+            var seenCookie = new AtomicReference<String>();
+            var seenApiKeyHeader = new AtomicReference<String>();
+            server.createContext("/webhooks/auth", exchange -> {
+                seenQuery.set(exchange.getRequestURI().getRawQuery());
+                seenCookie.set(exchange.getRequestHeaders().getFirst("Cookie"));
+                seenApiKeyHeader.set(exchange.getRequestHeaders().getFirst("X-Api-Key"));
+                exchange.sendResponseHeaders(202, -1);
+                exchange.close();
+            });
+
+            var client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+            var conn = new AsyncApiHttpConnection(
+                new HttpClientConnection(client, baseUri, Set.of(), HttpAuthorizationProvider.none()));
+            var transport = new HttpAsyncApiTransportProvider();
+
+            var redirectResult = transport.send(request(conn, "/webhooks/redirect")).toCompletableFuture().get();
+            assertInstanceOf(AsyncApiPublishResult.Ambiguous.class, redirectResult);
+            assertEquals(0, redirectHits.get());
+
+            // 2. HTTP 408 maps to Ambiguous, never TerminalFailure.
+            var timeoutResult = transport.send(request(conn, "/webhooks/timeout")).toCompletableFuture().get();
+            assertInstanceOf(AsyncApiPublishResult.Ambiguous.class, timeoutResult);
+
+            // 3. Defense-in-depth: client returning Redirect.ALWAYS fails closed before dispatch.
+            var mode = new AtomicReference<>(HttpClient.Redirect.NEVER);
+            HttpClient flippingClient = new HttpClient() {
+                @Override public Optional<java.net.CookieHandler> cookieHandler() { return Optional.empty(); }
+                @Override public Optional<Duration> connectTimeout() { return Optional.empty(); }
+                @Override public Redirect followRedirects() { return mode.get(); }
+                @Override public Optional<java.net.ProxySelector> proxy() { return Optional.empty(); }
+                @Override public javax.net.ssl.SSLContext sslContext() { return null; }
+                @Override public javax.net.ssl.SSLParameters sslParameters() { return null; }
+                @Override public Optional<java.net.Authenticator> authenticator() { return Optional.empty(); }
+                @Override public Version version() { return Version.HTTP_1_1; }
+                @Override public Optional<java.util.concurrent.Executor> executor() { return Optional.empty(); }
+                @Override public <T> java.net.http.HttpResponse<T> send(
+                    java.net.http.HttpRequest req, java.net.http.HttpResponse.BodyHandler<T> h) {
+                    throw new AssertionError("must not send");
+                }
+                @Override public <T> java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<T>> sendAsync(
+                    java.net.http.HttpRequest req, java.net.http.HttpResponse.BodyHandler<T> h) {
+                    throw new AssertionError("must not send");
+                }
+                @Override public <T> java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<T>> sendAsync(
+                    java.net.http.HttpRequest req, java.net.http.HttpResponse.BodyHandler<T> h,
+                    java.net.http.HttpResponse.PushPromiseHandler<T> p) {
+                    throw new AssertionError("must not send");
+                }
+            };
+            var flippingConn = new AsyncApiHttpConnection(
+                new HttpClientConnection(flippingClient, baseUri, Set.of(), HttpAuthorizationProvider.none()));
+            mode.set(HttpClient.Redirect.ALWAYS);
+            var blocked = transport.send(request(flippingConn, "/webhooks/orders")).toCompletableFuture().get();
+            var terminal = assertInstanceOf(AsyncApiPublishResult.TerminalFailure.class, blocked);
+            assertEquals("asyncapi-http-redirects-disallowed", terminal.code());
+
+            // 4. httpApiKey query/cookie/header auth targets are validated and applied.
+            var httpsUri = URI.create("https://127.0.0.1:" + server.getAddress().getPort());
+            var capturedConstraint = new AtomicReference<org.pipelineframework.connector.http.HttpSecurityConstraint>();
+            HttpAuthorizationProvider authProvider = req -> {
+                capturedConstraint.set(req.security());
+                return java.util.concurrent.CompletableFuture.completedStage(
+                    new org.pipelineframework.connector.http.HttpAuthorizationMaterial(
+                        Map.of("X-Api-Key", List.of("secret-hdr")),
+                        Map.of("token", List.of("tok 1")),
+                        Map.of("sid", List.of("c1"))));
+            };
+            var authConn = new AsyncApiHttpConnection(
+                new HttpClientConnection(client, baseUri, Set.of(), authProvider));
+            var authPin = new AsyncApiOperationPin(
+                "order.auth", 1, "Order", "Receipt", "orders", "orderCreated", "application/json",
+                new AsyncApiChannelBindingPin("http", Optional.empty(), Optional.empty(), Optional.empty(),
+                    Optional.empty(), Optional.of("/webhooks/auth")),
+                AsyncApiCloudEventsPin.none(),
+                new AsyncApiWireSchema("{\"type\":\"object\"}"), "asyncapi.order.payload", Optional.empty(), Map.of(),
+                new AsyncApiSecurityConstraint(List.of(
+                    new org.pipelineframework.connector.asyncapi.AsyncApiSecurityRequirement(
+                        "apiKeyHdr", "httpApiKey", List.of(), Optional.of("header"), Optional.of("X-Api-Key")),
+                    new org.pipelineframework.connector.asyncapi.AsyncApiSecurityRequirement(
+                        "apiKeyQuery", "httpApiKey", List.of(), Optional.of("query"), Optional.of("token")),
+                    new org.pipelineframework.connector.asyncapi.AsyncApiSecurityRequirement(
+                        "apiKeyCookie", "httpApiKey", List.of(), Optional.of("cookie"), Optional.of("sid")))),
+                Optional.empty(),
+                new AsyncApiAckPin(CommandMachineConfirmation.PROVIDER_ACKNOWLEDGED, "asyncapi.receipt",
+                    AsyncApiAckPin.DEFAULT_RECEIPT_SCHEMA),
+                Optional.empty(), SHA);
+            var authReq = new AsyncApiPublishRequest<>(authConn, authPin, "{}".getBytes(StandardCharsets.UTF_8),
+                "application/json", Map.of(), Optional.empty(), Optional.empty(),
+                Duration.ofSeconds(5), 65536, ConnectorExecutionContext.empty());
+            var authOk = transport.send(authReq).toCompletableFuture().get();
+            assertInstanceOf(AsyncApiPublishResult.Accepted.class, authOk);
+            assertEquals("secret-hdr", seenApiKeyHeader.get());
+            assertEquals("token=tok%201", seenQuery.get());
+            assertEquals("sid=c1", seenCookie.get());
+            assertEquals(3, capturedConstraint.get().requirements().size());
+
+            // Unauthorized extra header from auth provider fails closed pre-dispatch.
+            HttpAuthorizationProvider rogueProvider = req -> java.util.concurrent.CompletableFuture.completedStage(
+                new org.pipelineframework.connector.http.HttpAuthorizationMaterial(
+                    Map.of("X-Rogue", List.of("evil")), Map.of(), Map.of()));
+            var rogueConn = new AsyncApiHttpConnection(
+                new HttpClientConnection(client, httpsUri, Set.of("apiKeyHdr"), rogueProvider));
+            var rogueReq = new AsyncApiPublishRequest<>(rogueConn, authPin, "{}".getBytes(StandardCharsets.UTF_8),
+                "application/json", Map.of(), Optional.empty(), Optional.empty(),
+                Duration.ofSeconds(5), 65536, ConnectorExecutionContext.empty());
+            var rogueRes = transport.send(rogueReq).toCompletableFuture().get();
+            assertEquals("asyncapi-http-authorization-failed",
+                assertInstanceOf(AsyncApiPublishResult.TerminalFailure.class, rogueRes).code());
+        } finally {
+            redirectTarget.stop(0);
+        }
+    }
+
     private static AsyncApiPublishRequest<AsyncApiHttpConnection> request(AsyncApiHttpConnection conn, String path) {
         var pin = new AsyncApiOperationPin(
             "order.webhook", 1, "Order", "Receipt", "orders", "orderCreated", "application/json",

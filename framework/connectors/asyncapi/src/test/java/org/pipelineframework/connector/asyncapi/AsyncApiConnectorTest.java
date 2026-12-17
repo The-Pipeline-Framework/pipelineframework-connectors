@@ -300,4 +300,46 @@ class AsyncApiConnectorTest {
             List.of(op), List.of());
         return new ConnectorProviderManifestCatalog(List.of(ConnectorProviderArtifacts.manifestFromArtifacts(List.of(provider))));
     }
+
+    static class BaseHttpTransport implements AsyncApiTransportProvider<FakeConnection> {
+        @Override public Set<String> supportedProtocols() { return Set.of("http"); }
+        @Override public Class<FakeConnection> connectionType() { return FakeConnection.class; }
+        @Override public CompletionStage<AsyncApiPublishResult> send(AsyncApiPublishRequest<FakeConnection> req) {
+            return CompletableFuture.completedStage(new AsyncApiPublishResult.TerminalFailure("unused"));
+        }
+    }
+
+    static final class CdiProxyHttpTransport extends BaseHttpTransport {}
+
+    static final class SpiOnlyKafkaTransport implements AsyncApiTransportProvider<FakeConnection> {
+        @Override public Set<String> supportedProtocols() { return Set.of("kafka"); }
+        @Override public Class<FakeConnection> connectionType() { return FakeConnection.class; }
+        @Override public CompletionStage<AsyncApiPublishResult> send(AsyncApiPublishRequest<FakeConnection> req) {
+            return CompletableFuture.completedStage(new AsyncApiPublishResult.TerminalFailure("unused"));
+        }
+    }
+
+    @Test
+    void deduplicatesCdiProxySubclassAgainstServiceLoaderWhileStillRejectingTrueDuplicates() {
+        var cdiProxy = new CdiProxyHttpTransport();
+        var rawSpi = new BaseHttpTransport();
+        var spiKafka = new SpiOnlyKafkaTransport();
+
+        // CDI proxy + ServiceLoader raw class for same protocol must NOT crash startup; SPI-only kafka is retained.
+        var merged = AsyncApiConnector.mergeDiscoveredTransports(List.of(cdiProxy), List.of(rawSpi, spiKafka));
+        assertEquals(2, merged.size());
+        assertTrue(merged.contains(cdiProxy));
+        assertTrue(merged.contains(spiKafka));
+
+        // Two distinct CDI providers claiming the same protocol still fail closed during connector construction.
+        var pin = eventBridgePin();
+        var duplicateCdi = AsyncApiConnector.mergeDiscoveredTransports(List.of(cdiProxy, rawSpi), List.of());
+        assertEquals(2, duplicateCdi.size());
+        assertThrows(IllegalStateException.class, () -> new AsyncApiConnector(
+            new AsyncApiOperationCatalog(List.of(pin)),
+            bindingsFor(pin),
+            manifestsFor(pin),
+            duplicateCdi,
+            getClass().getClassLoader()));
+    }
 }

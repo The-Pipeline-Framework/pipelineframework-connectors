@@ -280,15 +280,44 @@ public final class AsyncApiConnector implements ConnectorProvider<AsyncApiProvid
         Optional<Instance<AsyncApiTransportProvider<?>>> cdiTransports,
         ClassLoader classLoader
     ) {
+        List<AsyncApiTransportProvider<?>> cdi = new ArrayList<>();
+        cdiTransports.ifPresent(transports -> transports.forEach(cdi::add));
+        List<AsyncApiTransportProvider<?>> spi = new ArrayList<>();
+        ServiceLoader.load(AsyncApiTransportProvider.class, classLoader).forEach(spi::add);
+        return mergeDiscoveredTransports(cdi, spi);
+    }
+
+    static Collection<AsyncApiTransportProvider<?>> mergeDiscoveredTransports(
+        Collection<? extends AsyncApiTransportProvider<?>> cdiProviders,
+        Collection<? extends AsyncApiTransportProvider<?>> spiProviders
+    ) {
         List<AsyncApiTransportProvider<?>> found = new ArrayList<>();
-        Set<Class<?>> seen = new HashSet<>();
-        cdiTransports.ifPresent(transports -> {
-            for (AsyncApiTransportProvider<?> provider : transports) {
-                if (seen.add(provider.getClass())) found.add(provider);
+        Set<Class<?>> seenClasses = new HashSet<>();
+        Set<String> cdiProtocols = new HashSet<>();
+        for (AsyncApiTransportProvider<?> provider : cdiProviders) {
+            Objects.requireNonNull(provider, "AsyncAPI transport provider must not be null");
+            found.add(provider);
+            seenClasses.add(provider.getClass());
+            for (String protocol : provider.supportedProtocols()) {
+                cdiProtocols.add(AsyncApiProtocol.normalize(protocol));
             }
-        });
-        for (AsyncApiTransportProvider<?> provider : ServiceLoader.load(AsyncApiTransportProvider.class, classLoader)) {
-            if (seen.add(provider.getClass())) found.add(provider);
+        }
+        for (AsyncApiTransportProvider<?> provider : spiProviders) {
+            Objects.requireNonNull(provider, "AsyncAPI transport provider must not be null");
+            if (seenClasses.contains(provider.getClass())) {
+                continue;
+            }
+            Set<String> spiProtocols = provider.supportedProtocols().stream()
+                .map(AsyncApiProtocol::normalize)
+                .collect(Collectors.toUnmodifiableSet());
+            // Skip ServiceLoader instances whose protocols are already supplied by CDI beans
+            // (including CDI client-proxy subclasses that do not equal the raw implementation class).
+            if (!spiProtocols.isEmpty() && cdiProtocols.containsAll(spiProtocols)) {
+                continue;
+            }
+            if (seenClasses.add(provider.getClass())) {
+                found.add(provider);
+            }
         }
         return List.copyOf(found);
     }

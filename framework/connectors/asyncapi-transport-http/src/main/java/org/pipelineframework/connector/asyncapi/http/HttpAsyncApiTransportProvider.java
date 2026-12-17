@@ -2,11 +2,16 @@ package org.pipelineframework.connector.asyncapi.http;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -49,26 +54,43 @@ public final class HttpAsyncApiTransportProvider implements AsyncApiTransportPro
     @Override
     public CompletionStage<AsyncApiPublishResult> send(AsyncApiPublishRequest<AsyncApiHttpConnection> request) {
         HttpClientConnection http = request.connection().httpConnection();
-        URI targetUri;
+        if (http.client().followRedirects() != HttpClient.Redirect.NEVER) {
+            return CompletableFuture.completedStage(
+                new AsyncApiPublishResult.TerminalFailure("asyncapi-http-redirects-disallowed"));
+        }
         try {
-            targetUri = resolveTargetUri(http.baseUri(), request.pin().channelBinding().relativePathTemplate());
+            resolveTargetUri(http.baseUri(), request.pin().channelBinding().relativePathTemplate(), Map.of());
         } catch (RuntimeException invalid) {
             return CompletableFuture.completedStage(new AsyncApiPublishResult.TerminalFailure("asyncapi-http-invalid-uri"));
         }
-        return authorize(request, http)
+        HttpSecurityConstraint httpConstraint;
+        try {
+            httpConstraint = toHttpSecurityConstraint(request.pin().security().requirements());
+        } catch (RuntimeException invalid) {
+            return CompletableFuture.completedStage(
+                new AsyncApiPublishResult.TerminalFailure("asyncapi-http-authorization-failed"));
+        }
+        return authorize(request, http, httpConstraint)
             .handle((material, authFailure) -> {
                 if (authFailure != null || material == null) {
                     return CompletableFuture.<AsyncApiPublishResult>completedStage(
                         new AsyncApiPublishResult.TerminalFailure("asyncapi-http-authorization-failed"));
                 }
+                try {
+                    material.requireAllowedBy(httpConstraint);
+                } catch (RuntimeException disallowed) {
+                    return CompletableFuture.<AsyncApiPublishResult>completedStage(
+                        new AsyncApiPublishResult.TerminalFailure("asyncapi-http-authorization-failed"));
+                }
                 HttpRequest httpRequest;
                 try {
+                    URI targetUri = resolveTargetUri(http.baseUri(),
+                        request.pin().channelBinding().relativePathTemplate(), material.query());
+                    Map<String, List<String>> headers = mergeHeaders(request, material);
                     HttpRequest.Builder builder = HttpRequest.newBuilder(targetUri)
                         .timeout(request.sendTimeout())
-                        .header("Content-Type", request.contentType())
                         .POST(HttpRequest.BodyPublishers.ofByteArray(request.payloadBytes()));
-                    request.headers().forEach(builder::header);
-                    material.headers().forEach((name, values) -> values.forEach(value -> builder.header(name, value)));
+                    headers.forEach((name, values) -> values.forEach(value -> builder.header(name, value)));
                     httpRequest = builder.build();
                 } catch (RuntimeException invalid) {
                     return CompletableFuture.<AsyncApiPublishResult>completedStage(
@@ -93,18 +115,40 @@ public final class HttpAsyncApiTransportProvider implements AsyncApiTransportPro
             }).thenCompose(stage -> stage);
     }
 
+    private static HttpSecurityConstraint toHttpSecurityConstraint(List<AsyncApiSecurityRequirement> requirements) {
+        List<HttpSecurityRequirement> mapped = new ArrayList<>();
+        for (AsyncApiSecurityRequirement req : requirements) {
+            List<HttpAuthorizationTarget> targets = switch (req.type()) {
+                case "httpApiKey" -> {
+                    String location = req.in().orElseThrow(() ->
+                        new IllegalArgumentException("httpApiKey security requirement must declare in and name"));
+                    String name = req.name().orElseThrow(() ->
+                        new IllegalArgumentException("httpApiKey security requirement must declare in and name"));
+                    HttpParameterLocation paramLocation = switch (location) {
+                        case "header" -> HttpParameterLocation.HEADER;
+                        case "query" -> HttpParameterLocation.QUERY;
+                        case "cookie" -> HttpParameterLocation.COOKIE;
+                        default -> throw new IllegalArgumentException("unsupported httpApiKey location: " + location);
+                    };
+                    yield List.of(new HttpAuthorizationTarget(paramLocation, name));
+                }
+                case "http", "oauth2", "openIdConnect" ->
+                    List.of(new HttpAuthorizationTarget(HttpParameterLocation.HEADER, "Authorization"));
+                default -> List.of();
+            };
+            mapped.add(new HttpSecurityRequirement(req.scheme(), req.scopes(), targets));
+        }
+        return new HttpSecurityConstraint(mapped);
+    }
+
     private static CompletionStage<HttpAuthorizationMaterial> authorize(
         AsyncApiPublishRequest<AsyncApiHttpConnection> request,
-        HttpClientConnection http
+        HttpClientConnection http,
+        HttpSecurityConstraint httpConstraint
     ) {
-        List<AsyncApiSecurityRequirement> requirements = request.pin().security().requirements();
-        if (requirements.isEmpty()) {
+        if (httpConstraint.requirements().isEmpty()) {
             return CompletableFuture.completedStage(HttpAuthorizationMaterial.none());
         }
-        HttpSecurityConstraint httpConstraint = new HttpSecurityConstraint(requirements.stream()
-            .map(req -> new HttpSecurityRequirement(req.scheme(), req.scopes(), List.of(
-                new HttpAuthorizationTarget(HttpParameterLocation.HEADER, "Authorization"))))
-            .toList());
         try {
             return Objects.requireNonNull(http.authorizationProvider().authorize(
                 new HttpAuthorizationRequest(http.baseUri(), request.pin().operation(), httpConstraint,
@@ -112,6 +156,31 @@ public final class HttpAsyncApiTransportProvider implements AsyncApiTransportPro
         } catch (RuntimeException failure) {
             return CompletableFuture.failedStage(failure);
         }
+    }
+
+    private static Map<String, List<String>> mergeHeaders(
+        AsyncApiPublishRequest<AsyncApiHttpConnection> request,
+        HttpAuthorizationMaterial material
+    ) {
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+        putHeader(headers, "Content-Type", List.of(request.contentType()));
+        request.headers().forEach((name, value) -> putHeader(headers, name, List.of(value)));
+        material.headers().forEach((name, values) -> putHeader(headers, name, values));
+        if (!material.cookies().isEmpty()) {
+            List<String> cookiePairs = new ArrayList<>();
+            material.cookies().forEach((name, values) -> values.forEach(value ->
+                cookiePairs.add(encodeComponent(name) + "=" + encodeComponent(value))));
+            putHeader(headers, "Cookie", List.of(String.join("; ", cookiePairs)));
+        }
+        return headers;
+    }
+
+    private static void putHeader(Map<String, List<String>> headers, String name, List<String> values) {
+        boolean collides = headers.keySet().stream().anyMatch(existing -> existing.equalsIgnoreCase(name));
+        if (collides) {
+            throw new IllegalArgumentException("AsyncAPI HTTP header collision: " + name);
+        }
+        headers.put(name, values);
     }
 
     private static AsyncApiPublishResult classifyResponse(
@@ -136,6 +205,9 @@ public final class HttpAsyncApiTransportProvider implements AsyncApiTransportPro
                     messageId,
                     CommandReferencePurpose.RECONCILIATION)));
         }
+        if (status == 408) {
+            return new AsyncApiPublishResult.Ambiguous("asyncapi-http-status-408");
+        }
         if (status == 429 || status == 503) {
             return new AsyncApiPublishResult.RetryableFailure("asyncapi-http-status-" + status);
         }
@@ -145,15 +217,41 @@ public final class HttpAsyncApiTransportProvider implements AsyncApiTransportPro
         return new AsyncApiPublishResult.Ambiguous("asyncapi-http-status-" + status);
     }
 
-    private static URI resolveTargetUri(URI baseUri, java.util.Optional<String> relativePath) {
-        if (relativePath.isEmpty()) return baseUri;
+    private static URI resolveTargetUri(
+        URI baseUri,
+        java.util.Optional<String> relativePath,
+        Map<String, List<String>> authQuery
+    ) {
+        if (baseUri.getQuery() != null || baseUri.getFragment() != null) {
+            throw new IllegalArgumentException("AsyncAPI HTTP baseUri must not contain a query or fragment");
+        }
         String base = baseUri.toASCIIString();
         while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        URI target = URI.create(base + relativePath.orElseThrow());
-        if (!sameOrigin(baseUri, target)) {
+        String path = relativePath.orElse("");
+        List<String> queryPairs = new ArrayList<>();
+        authQuery.forEach((name, values) -> values.forEach(value ->
+            queryPairs.add(encodeComponent(name) + "=" + encodeComponent(value))));
+        String querySuffix = queryPairs.isEmpty() ? "" : "?" + String.join("&", queryPairs);
+        URI target = URI.create(base + path + querySuffix).normalize();
+        if (!sameOrigin(baseUri, target) || target.getPath().contains("/../") || target.getPath().endsWith("/..")) {
             throw new IllegalArgumentException("AsyncAPI HTTP target escaped host base origin");
         }
         return target;
+    }
+
+    private static String encodeComponent(String value) {
+        StringBuilder encoded = new StringBuilder();
+        for (byte b : value.getBytes(StandardCharsets.UTF_8)) {
+            int unsigned = b & 0xFF;
+            if ((unsigned >= 'A' && unsigned <= 'Z') || (unsigned >= 'a' && unsigned <= 'z')
+                || (unsigned >= '0' && unsigned <= '9')
+                || unsigned == '-' || unsigned == '.' || unsigned == '_' || unsigned == '~') {
+                encoded.append((char) unsigned);
+            } else {
+                encoded.append(String.format(Locale.ROOT, "%%%02X", unsigned));
+            }
+        }
+        return encoded.toString();
     }
 
     private static boolean sameOrigin(URI left, URI right) {

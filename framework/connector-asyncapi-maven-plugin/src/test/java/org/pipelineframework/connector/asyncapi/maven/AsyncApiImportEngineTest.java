@@ -294,6 +294,228 @@ class AsyncApiImportEngineTest {
             new AbstractAsyncApiImportMojo.LoadedImport(importYaml, config, closure)));
     }
 
+    @Test
+    void enforcesSymlinkAndNodeBudgetsExternalMessageTraitRefsPointersReplyGuardsAndConstNull() throws Exception {
+        // 1. Symlink escaping contract root is rejected
+        Path outside = Files.createTempFile("outside-asyncapi", ".yaml");
+        try {
+            Files.writeString(outside, "Secret: {type: object}\n");
+            Path contractDir = directory.resolve("symlink-test");
+            Files.createDirectories(contractDir);
+            Files.createSymbolicLink(contractDir.resolve("escaped.yaml"), outside);
+            Path specWithLink = contractDir.resolve("asyncapi.yaml");
+            Files.writeString(specWithLink, """
+                asyncapi: 3.0.0
+                info: {title: Link, version: '1'}
+                channels:
+                  ch:
+                    messages:
+                      m:
+                        payload: {$ref: './escaped.yaml#/Secret'}
+                """);
+            assertThrows(IllegalArgumentException.class, () -> AsyncApiContractClosure.load(specWithLink));
+        } finally {
+            Files.deleteIfExists(outside);
+        }
+
+        // 2. Exponential acyclic $ref diamond DAG is rejected by expanded node budget
+        StringBuilder dag = new StringBuilder("""
+            asyncapi: 3.0.0
+            info: {title: Bomb, version: '1'}
+            channels:
+              ch:
+                messages:
+                  m:
+                    payload: {$ref: '#/components/schemas/L0'}
+            operations:
+              sendM:
+                action: send
+                channel: {$ref: '#/channels/ch'}
+                messages: [{$ref: '#/channels/ch/messages/m'}]
+            components:
+              schemas:
+            """);
+        for (int i = 0; i < 16; i++) {
+            dag.append("    L").append(i)
+                .append(": {type: object, properties: {a: {$ref: '#/components/schemas/L").append(i + 1)
+                .append("'}, b: {$ref: '#/components/schemas/L").append(i + 1).append("'}}}\n");
+        }
+        dag.append("    L16: {type: string}\n");
+        Path bombSpec = directory.resolve("bomb.yaml");
+        Files.writeString(bombSpec, dag.toString());
+        var bombClosure = AsyncApiContractClosure.load(bombSpec);
+        assertThrows(IllegalArgumentException.class, () -> bombClosure.resolveFully(
+            bombClosure.rootNode().path("channels").path("ch").path("messages").path("m").path("payload"),
+            bombClosure.root()));
+
+        // 3. External message & external trait relative $refs + %20/array-index pointers + const:null + reply guards + httpApiKey
+        Path extDir = directory.resolve("external-refs");
+        Files.createDirectories(extDir.resolve("messages"));
+        Files.createDirectories(extDir.resolve("traits"));
+        Files.writeString(extDir.resolve("messages/payloads.yaml"), """
+            "Order Payload":
+              oneOf:
+                - type: object
+                  properties:
+                    orderId: {type: string}
+                    nullableTag: {const: null}
+                  required: [orderId]
+                  additionalProperties: false
+            ReplyPayload:
+              type: object
+              properties: {ok: {type: boolean}}
+              required: [ok]
+            """);
+        Files.writeString(extDir.resolve("traits/header-schemas.yaml"), """
+            CommonHdr:
+              type: object
+              properties:
+                X-Trace: {type: string}
+            """);
+        Files.writeString(extDir.resolve("traits/common-trait.yaml"), """
+            headers: {$ref: './header-schemas.yaml#/CommonHdr'}
+            """);
+        Files.writeString(extDir.resolve("messages/order-msg.yaml"), """
+            orderMsg:
+              traits: [{$ref: '../traits/common-trait.yaml'}]
+              payload: {$ref: './payloads.yaml#/Order%20Payload/oneOf/0'}
+            replyMsg:
+              correlationId: {location: '$message.header#/X-Correlation-Id'}
+              payload: {$ref: './payloads.yaml#/ReplyPayload'}
+            """);
+        Path extSpec = extDir.resolve("asyncapi.yaml");
+        Files.writeString(extSpec, """
+            asyncapi: 3.0.0
+            info: {title: External, version: '1'}
+            channels:
+              orders:
+                messages:
+                  orderCreated: {$ref: './messages/order-msg.yaml#/orderMsg'}
+              otherOrders:
+                messages:
+                  orderCreated:
+                    payload: {type: object, properties: {wrong: {type: string}}}
+              replies:
+                messages:
+                  orderReplied: {$ref: './messages/order-msg.yaml#/replyMsg'}
+            operations:
+              sendOrder:
+                action: send
+                channel: {$ref: '#/channels/orders'}
+                security: [{$ref: '#/components/securitySchemes/outboundApiKey'}]
+                messages: [{$ref: '#/channels/orders/messages/orderCreated'}]
+                reply:
+                  channel: {$ref: '#/channels/replies'}
+                  address: {location: '$message.header#/X-Reply-To'}
+                  messages: [{$ref: '#/channels/replies/messages/orderReplied'}]
+              sendMismatchedChannelMsg:
+                action: send
+                channel: {$ref: '#/channels/orders'}
+                messages: [{$ref: '#/channels/otherOrders/messages/orderCreated'}]
+            components:
+              securitySchemes:
+                outboundApiKey:
+                  type: httpApiKey
+                  in: header
+                  name: X-Out-Key
+                inboundWebhookKey:
+                  type: httpApiKey
+                  in: header
+                  name: X-Webhook-Key
+            """);
+        var extClosure = AsyncApiContractClosure.load(extSpec);
+        var extCfg = new AsyncApiImportConfiguration();
+        extCfg.schemaVersion = 1;
+        extCfg.importId = "ext";
+        var sel = new AsyncApiImportConfiguration.OperationSelection();
+        sel.source = new AsyncApiImportConfiguration.SourceOperation();
+        sel.source.operation = "sendOrder";
+        sel.source.action = "send";
+        sel.source.channel = "orders";
+        sel.source.message = "orderCreated";
+        sel.operation = "order.ext";
+        sel.version = 1;
+        sel.kind = "COMMAND";
+        sel.input = "Order";
+        sel.output = "Receipt";
+        sel.server = "APPLICATION_BOUND";
+        sel.channelBinding = new AsyncApiImportConfiguration.ChannelBindingSelection();
+        sel.channelBinding.protocol = "http";
+        sel.channelBinding.relativePathTemplate = "/orders";
+        sel.security = new AsyncApiImportConfiguration.SecuritySelection();
+        sel.security.require = List.of("outboundApiKey");
+        sel.message = new AsyncApiImportConfiguration.MessageSelection();
+        sel.message.headerSources = java.util.Map.of("X-Trace", "orderId");
+        sel.acknowledgement = new AsyncApiImportConfiguration.AcknowledgementSelection();
+        sel.acknowledgement.confirmation = "PROVIDER_ACKNOWLEDGED";
+        sel.reply = new AsyncApiImportConfiguration.ReplySelection();
+        sel.reply.source = new AsyncApiImportConfiguration.SourceReply();
+        sel.reply.source.channel = "replies";
+        sel.reply.source.message = "orderReplied";
+        sel.reply.source.correlationIdLocation = "$message.header#/X-Correlation-Id";
+        // Missing reply.source.addressLocation when source reply declares reply.address.location must fail closed!
+        sel.reply.callback = "order.replied";
+        sel.reply.input = "OrderReplied";
+        sel.reply.message = new AsyncApiImportConfiguration.ReplyMessageSelection();
+        sel.reply.security = new AsyncApiImportConfiguration.SecuritySelection();
+        sel.reply.security.require = List.of("inboundWebhookKey");
+        extCfg.operations = List.of(sel);
+
+        assertThrows(IllegalArgumentException.class, () -> new AsyncApiImportEngine().importContract(
+            new AbstractAsyncApiImportMojo.LoadedImport(extDir.resolve("import.yaml"), extCfg, extClosure)));
+
+        // Supplying matching reply.source.addressLocation succeeds and resolves separate reply security, httpApiKey target, external trait/message $refs, %20+array pointer, and const:null!
+        sel.reply.source.addressLocation = "$message.header#/X-Reply-To";
+        var imported = new AsyncApiImportEngine().importContract(
+            new AbstractAsyncApiImportMojo.LoadedImport(extDir.resolve("import.yaml"), extCfg, extClosure));
+        var pin = AsyncApiOperationCatalog.read(resource(imported, "asyncapi-operations.json")).operations().getFirst();
+        assertTrue(pin.payloadSchema().node().path("properties").path("nullableTag").has("const"));
+        assertTrue(pin.payloadSchema().node().path("properties").path("nullableTag").get("const").isNull());
+        assertEquals(java.util.Optional.of("header"), pin.security().requirements().getFirst().in());
+        assertEquals(java.util.Optional.of("X-Out-Key"), pin.security().requirements().getFirst().name());
+        assertEquals("inboundWebhookKey", pin.reply().orElseThrow().security().requirements().getFirst().scheme());
+        assertEquals(java.util.Optional.of("X-Webhook-Key"),
+            pin.reply().orElseThrow().security().requirements().getFirst().name());
+
+        // Operation referencing a message from a DIFFERENT channel fails closed!
+        sel.source.operation = "sendMismatchedChannelMsg";
+        sel.reply = null;
+        sel.security = new AsyncApiImportConfiguration.SecuritySelection();
+        sel.security.none = true;
+        assertThrows(IllegalArgumentException.class, () -> new AsyncApiImportEngine().importContract(
+            new AbstractAsyncApiImportMojo.LoadedImport(extDir.resolve("import.yaml"), extCfg, extClosure)));
+
+        // 4. AcquireAsyncApiMojo.fetch enforces HTTP 2xx and bounded response streaming
+        var httpServer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        httpServer.createContext("/err", ex -> {
+            ex.sendResponseHeaders(404, -1);
+            ex.close();
+        });
+        httpServer.createContext("/huge", ex -> {
+            byte[] chunk = new byte[65536];
+            ex.sendResponseHeaders(200, 0);
+            try (var os = ex.getResponseBody()) {
+                for (int i = 0; i < 80; i++) {
+                    os.write(chunk);
+                }
+            } catch (java.io.IOException ignored) {
+                // Client closes early once byte cap is exceeded.
+            }
+        });
+        httpServer.start();
+        try {
+            var client = java.net.http.HttpClient.newBuilder()
+                .followRedirects(java.net.http.HttpClient.Redirect.NEVER).build();
+            int port = httpServer.getAddress().getPort();
+            assertThrows(java.io.IOException.class, () -> AcquireAsyncApiMojo.fetch(
+                client, java.net.URI.create("http://127.0.0.1:" + port + "/err"), java.time.Duration.ofSeconds(5)));
+            assertThrows(java.io.IOException.class, () -> AcquireAsyncApiMojo.fetch(
+                client, java.net.URI.create("http://127.0.0.1:" + port + "/huge"), java.time.Duration.ofSeconds(5)));
+        } finally {
+            httpServer.stop(0);
+        }
+    }
+
     private static final String SPEC = """
         asyncapi: 3.0.0
         info:

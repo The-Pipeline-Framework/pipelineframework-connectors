@@ -147,6 +147,51 @@ class AwsAsyncApiTransportProviderTest {
             .normalizedReceipt().path("brokerMessageId").asString());
     }
 
+    @Test
+    void propagatesApiCallTimeoutRejectsEventBridgeHeadersAndMaps408ToAmbiguous() throws Exception {
+        EventBridgeClient ebClient = mock(EventBridgeClient.class);
+        when(ebClient.putEvents(any(PutEventsRequest.class))).thenReturn(PutEventsResponse.builder()
+            .failedEntryCount(0)
+            .entries(PutEventsResultEntry.builder().eventId("eb-timeout").build())
+            .build());
+        var ebConn = new AwsAsyncApiConnection.EventBridge(ebClient, "orders-bus", Set.of(), Optional.empty());
+        var ebPin = new AsyncApiOperationPin(
+            "order.eb", 1, "Order", "Receipt", "orders", "orderCreated", "application/json",
+            new AsyncApiChannelBindingPin("eventbridge", Optional.of("com.acme.orders"), Optional.of("OrderCreated"),
+                Optional.empty(), Optional.empty(), Optional.empty()),
+            AsyncApiCloudEventsPin.none(), OBJECT, "asyncapi.order.payload", Optional.empty(), Map.of(),
+            AsyncApiSecurityConstraint.none(), Optional.empty(),
+            new AsyncApiAckPin(CommandMachineConfirmation.PROVIDER_ACKNOWLEDGED, "asyncapi.receipt",
+                AsyncApiAckPin.DEFAULT_RECEIPT_SCHEMA),
+            Optional.empty(), SHA);
+        var transport = new AwsAsyncApiTransportProvider(Runnable::run);
+
+        // Non-empty headers on EventBridge fail closed defensively without dispatching.
+        var badHeaders = transport.send(req(ebConn, ebPin, "{}", Map.of("X-Custom", "v"),
+            Optional.empty(), Optional.empty())).toCompletableFuture().get();
+        assertEquals("aws-eventbridge-headers-unsupported",
+            assertInstanceOf(AsyncApiPublishResult.TerminalFailure.class, badHeaders).code());
+
+        // Timeout propagates via AWS SDK overrideConfiguration.apiCallTimeout().
+        var ok = transport.send(req(ebConn, ebPin, "{}", Map.of(),
+            Optional.empty(), Optional.empty())).toCompletableFuture().get();
+        assertInstanceOf(AsyncApiPublishResult.Accepted.class, ok);
+        var ebCaptor = ArgumentCaptor.forClass(PutEventsRequest.class);
+        verify(ebClient).putEvents(ebCaptor.capture());
+        assertEquals(Optional.of(Duration.ofSeconds(5)),
+            ebCaptor.getValue().overrideConfiguration().flatMap(c -> c.apiCallTimeout()));
+
+        // HTTP 408 AwsServiceException maps to Ambiguous, never TerminalFailure.
+        when(ebClient.putEvents(any(PutEventsRequest.class))).thenThrow(
+            software.amazon.awssdk.awscore.exception.AwsServiceException.builder()
+                .statusCode(408)
+                .message("Request Timeout")
+                .build());
+        var res408 = transport.send(req(ebConn, ebPin, "{}", Map.of(),
+            Optional.empty(), Optional.empty())).toCompletableFuture().get();
+        assertInstanceOf(AsyncApiPublishResult.Ambiguous.class, res408);
+    }
+
     private static AsyncApiPublishRequest<AwsAsyncApiConnection> req(
         AwsAsyncApiConnection conn,
         AsyncApiOperationPin pin,
