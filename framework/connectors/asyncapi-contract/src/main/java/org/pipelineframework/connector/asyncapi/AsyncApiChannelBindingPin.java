@@ -115,8 +115,10 @@ public record AsyncApiChannelBindingPin(
             String path = raw.trim();
             if (!path.startsWith("/") || path.startsWith("//") || path.contains("?") || path.contains("#")
                 || path.contains("://") || path.matches(".*(?:^|/)\\.{1,2}(?:/|$).*") || path.contains("\\")
+                || path.contains("{") || path.contains("}")
                 || path.codePoints().anyMatch(Character::isISOControl)) {
-                throw new IllegalArgumentException("AsyncAPI HTTP relativePathTemplate must be a safe origin-relative path");
+                throw new IllegalArgumentException(
+                    "AsyncAPI HTTP relativePathTemplate must be a literal safe origin-relative path without template placeholders");
             }
             return path;
         });

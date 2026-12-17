@@ -1,6 +1,7 @@
 package org.pipelineframework.representation.asyncapi;
 
 import java.util.List;
+import java.util.Set;
 
 import org.pipelineframework.connector.asyncapi.AsyncApiPinnedJson;
 import org.pipelineframework.connector.asyncapi.AsyncApiRepresentationMappingOptions;
@@ -9,6 +10,10 @@ import tools.jackson.databind.node.ObjectNode;
 
 /** Deterministic structural validation for the bounded AsyncAPI mapping option language. */
 final class AsyncApiSchemaCompatibility {
+    private static final Set<String> SCHEMA_MAP_KEYWORDS = Set.of(
+        "properties", "patternProperties", "$defs", "definitions", "dependentSchemas");
+    private static final Set<String> LITERAL_VALUE_KEYWORDS = Set.of("const", "enum");
+
     private AsyncApiSchemaCompatibility() {
     }
 
@@ -59,7 +64,18 @@ final class AsyncApiSchemaCompatibility {
         if (node.isObject()) {
             ObjectNode object = (ObjectNode) node;
             object.remove(List.of("$schema", "title", "description", "examples"));
-            object.values().forEach(AsyncApiSchemaCompatibility::removeAnnotations);
+            object.properties().forEach(entry -> {
+                String keyword = entry.getKey();
+                JsonNode child = entry.getValue();
+                if (LITERAL_VALUE_KEYWORDS.contains(keyword)) {
+                    return;
+                }
+                if (SCHEMA_MAP_KEYWORDS.contains(keyword) && child.isObject()) {
+                    child.values().forEach(AsyncApiSchemaCompatibility::removeAnnotations);
+                } else {
+                    removeAnnotations(child);
+                }
+            });
         } else if (node.isArray()) {
             node.values().forEach(AsyncApiSchemaCompatibility::removeAnnotations);
         }
@@ -99,7 +115,8 @@ final class AsyncApiSchemaCompatibility {
         String expected = schema.path("type").asString("");
         boolean matches = switch (expected) {
             case "string" -> value.isString();
-            case "integer" -> value.isIntegralNumber();
+            case "integer" -> value.isIntegralNumber()
+                || (value.isNumber() && value.decimalValue().stripTrailingZeros().scale() <= 0);
             case "number" -> value.isNumber();
             case "boolean" -> value.isBoolean();
             case "null" -> value.isNull();

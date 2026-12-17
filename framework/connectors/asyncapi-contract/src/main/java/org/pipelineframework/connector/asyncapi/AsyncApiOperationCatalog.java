@@ -16,6 +16,7 @@ import java.util.Optional;
 import org.pipelineframework.connector.ConnectorOperationDescriptor;
 import org.pipelineframework.connector.ConnectorProviderId;
 import org.pipelineframework.connector.ConnectorProviderManifestCatalog;
+import org.pipelineframework.connector.ConnectorProviderManifestLoader;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -92,13 +93,16 @@ public record AsyncApiOperationCatalog(List<AsyncApiOperationPin> operations) {
                     }
                 }
             }
-            return new AsyncApiOperationCatalog(List.copyOf(merged.values()));
+            AsyncApiOperationCatalog catalog = new AsyncApiOperationCatalog(List.copyOf(merged.values()));
+            catalog.validateCallbacks(ConnectorProviderManifestLoader.load(classLoader));
+            return catalog;
         } catch (IOException failure) {
             throw new IllegalStateException("unable to load AsyncAPI operation catalog", failure);
         }
     }
 
     public void validateCallbacks(ConnectorProviderManifestCatalog manifests) {
+        Objects.requireNonNull(manifests, "Connector provider manifests must not be null");
         Map<String, ConnectorOperationDescriptor> descriptors = new LinkedHashMap<>();
         manifests.providers().stream()
             .filter(provider -> provider.provider().id().equals(PROVIDER_ID))
@@ -106,12 +110,24 @@ public record AsyncApiOperationCatalog(List<AsyncApiOperationPin> operations) {
             .forEach(op -> descriptors.put(op.kind().value() + ":" + op.id() + ":" + op.majorVersion(), op));
         for (AsyncApiOperationPin pin : operations) {
             ConnectorOperationDescriptor descriptor = descriptors.get(pin.identity());
-            if (descriptor == null) continue;
+            if (descriptor == null) {
+                if (pin.reply().isPresent()) {
+                    throw new IllegalStateException(
+                        "AsyncAPI reply pin requires a Connector provider manifest operation: " + pin.identity());
+                }
+                continue;
+            }
             var expected = pin.reply().map(r -> List.of(r.descriptor())).orElse(List.of());
             if (!descriptor.callbacks().equals(expected)) {
                 throw new IllegalStateException(
                     "AsyncAPI operation reply callbacks disagree with Connector provider manifest: " + pin.identity());
             }
         }
+        descriptors.forEach((identity, descriptor) -> {
+            if (!descriptor.callbacks().isEmpty() && find(identity).isEmpty()) {
+                throw new IllegalStateException(
+                    "Connector provider manifest callback operation has no AsyncAPI pin: " + identity);
+            }
+        });
     }
 }

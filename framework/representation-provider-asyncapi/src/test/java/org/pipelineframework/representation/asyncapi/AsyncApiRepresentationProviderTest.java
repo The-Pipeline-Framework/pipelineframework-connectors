@@ -86,4 +86,29 @@ class AsyncApiRepresentationProviderTest {
         assertEquals(2, artifacts.size());
         assertTrue(artifacts.stream().anyMatch(a -> a.logicalPath().equals("META-INF/pipeline/asyncapi-operation-bindings.json")));
     }
+
+    @Test
+    void removeAnnotationsPreservesRealSchemaPropertiesNamedTitleAndDescription() {
+        String canonical = """
+            {"type":"object","title":"Document","properties":{
+              "title":{"type":"string","description":"Human title"},
+              "description":{"type":"string"}
+            },"required":["title","description"],"additionalProperties":false}
+            """;
+        String wireSameWithDifferentAnnotations = """
+            {"type":"object","description":"Wire doc","examples":[{"title":"a","description":"b"}],"properties":{
+              "title":{"type":"string","title":"Wire Title"},
+              "description":{"type":"string","examples":["hello"]}
+            },"required":["title","description"],"additionalProperties":false}
+            """;
+        String wireMismatchedDescriptionType = """
+            {"type":"object","properties":{
+              "title":{"type":"string"},
+              "description":{"type":"integer"}
+            },"required":["title","description"],"additionalProperties":false}
+            """;
+        assertTrue(AsyncApiSchemaCompatibility.equivalent(canonical, wireSameWithDifferentAnnotations));
+        org.junit.jupiter.api.Assertions.assertFalse(
+            AsyncApiSchemaCompatibility.equivalent(canonical, wireMismatchedDescriptionType));
+    }
 }

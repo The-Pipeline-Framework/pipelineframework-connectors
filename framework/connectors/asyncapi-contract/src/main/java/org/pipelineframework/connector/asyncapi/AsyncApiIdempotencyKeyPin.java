@@ -68,6 +68,10 @@ public record AsyncApiIdempotencyKeyPin(
     }
 
     public void validateFor(String protocol, AsyncApiCloudEventsPin cloudEvents) {
+        if (AsyncApiProtocol.EVENTBRIDGE.equals(protocol) && location == Location.HEADER) {
+            throw new IllegalArgumentException(
+                "EventBridge does not support custom message headers; use CLOUDEVENTS_ID or PAYLOAD_POINTER for providerIdempotencyKey");
+        }
         if (location == Location.BROKER_DEDUPLICATION_ID && !AsyncApiProtocol.supportsBrokerDeduplication(protocol)) {
             throw new IllegalArgumentException("BROKER_DEDUPLICATION_ID requires a FIFO broker protocol, got: " + protocol);
         }

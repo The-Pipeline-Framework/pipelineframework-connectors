@@ -38,6 +38,7 @@ import org.pipelineframework.connector.asyncapi.AsyncApiSecurityRequirement;
 import org.pipelineframework.connector.asyncapi.AsyncApiWireSchema;
 import org.pipelineframework.connector.importer.ConnectorImportResource;
 import org.pipelineframework.connector.importer.ConnectorImportWriter;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -50,7 +51,12 @@ final class AsyncApiImportEngine {
     static final String INBOUND_PIN_PATH = AsyncApiInboundEventCatalog.RESOURCE_PATH;
     static final String PROVENANCE_PATH = ConnectorImportWriter.PROVENANCE_RESOURCE_PATH;
     private static final ConnectorProviderId PROVIDER_ID = ConnectorProviderId.of("asyncapi.client");
-    private static final ObjectMapper JSON = JsonMapper.builder().build();
+    private static final Set<String> SCHEMA_MAP_KEYWORDS = Set.of(
+        "properties", "patternProperties", "$defs", "definitions", "dependentSchemas");
+    private static final Set<String> LITERAL_VALUE_KEYWORDS = Set.of("const", "enum", "default", "examples");
+    private static final ObjectMapper JSON = JsonMapper.builder()
+        .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+        .build();
 
     ImportedArtifacts importContract(AbstractAsyncApiImportMojo.LoadedImport loaded) {
         AsyncApiImportConfiguration configuration = loaded.configuration();
@@ -127,7 +133,8 @@ final class AsyncApiImportEngine {
             "selected AsyncAPI channel '" + sourceChannelKey + "' disagrees with operation channel '"
                 + channelRef.channelKey() + "'");
 
-        ObjectNode messageNode = selectMessage(closure, opNode, opRef.document(), channelRef, sourceMessageKey);
+        MessageRef messageRef = selectMessage(closure, opNode, opRef.document(), channelRef, sourceMessageKey);
+        ObjectNode messageNode = messageRef.node();
         require("APPLICATION_BOUND".equals(selection.server),
             "AsyncAPI operations must select server: APPLICATION_BOUND");
         String kind = text(selection.kind, "TPF operation kind").toUpperCase(Locale.ROOT);
@@ -149,10 +156,10 @@ final class AsyncApiImportEngine {
             || selection.message.payloadRepresentation.isBlank()
             ? "asyncapi." + operationId + ".payload" : selection.message.payloadRepresentation;
         AsyncApiWireSchema payloadSchema = extractJsonSchema(closure, messageNode.path("payload"),
-            channelRef.document(), "message '" + sourceMessageKey + "' payload");
+            messageRef.document(), "message '" + sourceMessageKey + "' payload");
         Optional<AsyncApiWireSchema> headersSchema = messageNode.has("headers") && !messageNode.path("headers").isNull()
             ? Optional.of(extractJsonSchema(closure, messageNode.path("headers"),
-                channelRef.document(), "message '" + sourceMessageKey + "' headers"))
+                messageRef.document(), "message '" + sourceMessageKey + "' headers"))
             : Optional.empty();
         Map<String, String> headerSources = Optional.ofNullable(selection.message.headerSources).orElse(Map.of());
         validateHeaderSourcesAgainstSchema(headerSources, headersSchema);
@@ -195,7 +202,8 @@ final class AsyncApiImportEngine {
             "selected AsyncAPI inbound channel '" + sourceChannelKey + "' disagrees with operation channel '"
                 + channelRef.channelKey() + "'");
 
-        ObjectNode messageNode = selectMessage(closure, opNode, opRef.document(), channelRef, sourceMessageKey);
+        MessageRef messageRef = selectMessage(closure, opNode, opRef.document(), channelRef, sourceMessageKey);
+        ObjectNode messageNode = messageRef.node();
         require("APPLICATION_BOUND".equals(selection.server),
             "AsyncAPI inboundEvents must select server: APPLICATION_BOUND");
         String eventId = text(selection.event, "TPF inbound event identity");
@@ -217,7 +225,7 @@ final class AsyncApiImportEngine {
             ? AsyncApiCloudEventsPin.Mode.NONE
             : AsyncApiCloudEventsPin.Mode.valueOf(selection.message.cloudEventsMode.trim().toUpperCase(Locale.ROOT));
         AsyncApiWireSchema payloadSchema = extractJsonSchema(closure, messageNode.path("payload"),
-            channelRef.document(), "inbound message '" + sourceMessageKey + "' payload");
+            messageRef.document(), "inbound message '" + sourceMessageKey + "' payload");
         Optional<AsyncApiIdempotencyKeyPin> idempotency = idempotency(selection.idempotencyKey);
 
         int ackStatus = 202;
@@ -255,23 +263,31 @@ final class AsyncApiImportEngine {
                 + replyChannel.channelKey() + "'");
 
         String expectedMessage = text(selected.source.message, "reply source message");
-        ObjectNode replyMessage = selectMessage(closure, replyNode, replyRef.document(), replyChannel, expectedMessage);
+        MessageRef replyMessageRef = selectMessage(closure, replyNode, replyRef.document(), replyChannel, expectedMessage);
+        ObjectNode replyMessage = replyMessageRef.node();
 
         String expectedCorrelation = text(selected.source.correlationIdLocation, "reply correlationIdLocation");
-        String discoveredCorrelation = resolveCorrelationLocation(closure, replyMessage, replyChannel.document());
+        String discoveredCorrelation = resolveCorrelationLocation(closure, replyMessage, replyMessageRef.document());
         require(expectedCorrelation.equals(discoveredCorrelation),
             "selected reply correlationIdLocation '" + expectedCorrelation
                 + "' disagrees with source message correlationId.location '" + discoveredCorrelation + "'");
 
         Optional<String> addressLocation = Optional.empty();
-        if (selected.source.addressLocation != null && !selected.source.addressLocation.isBlank()) {
-            require(replyNode.has("address") && !replyNode.path("address").isNull(),
-                "reply selection declares addressLocation but source reply omits reply.address");
+        boolean sourceHasAddress = replyNode.has("address") && !replyNode.path("address").isNull();
+        boolean selectionHasAddress = selected.source.addressLocation != null && !selected.source.addressLocation.isBlank();
+        if (sourceHasAddress) {
             var addrRef = closure.dereference(replyNode.path("address"), replyRef.document());
             String discoveredAddr = requireObject(addrRef.node(), "reply.address").path("location").asString("").trim();
+            require(!discoveredAddr.isEmpty(), "source reply.address.location must not be blank");
+            require(selectionHasAddress,
+                "source AsyncAPI reply declares reply.address.location '" + discoveredAddr
+                    + "'; declare reply.source.addressLocation explicitly");
             require(selected.source.addressLocation.trim().equals(discoveredAddr),
                 "selected reply addressLocation disagrees with source reply.address.location");
             addressLocation = Optional.of(discoveredAddr);
+        } else if (selectionHasAddress) {
+            throw new IllegalArgumentException(
+                "reply selection declares addressLocation but source reply omits reply.address");
         }
 
         require(selected.message != null, "AsyncAPI reply requires explicit message selection");
@@ -282,7 +298,7 @@ final class AsyncApiImportEngine {
         String mappingKey = selected.message.representation == null || selected.message.representation.isBlank()
             ? "asyncapi." + operationId + ".reply" : selected.message.representation;
         AsyncApiWireSchema replySchema = extractJsonSchema(closure, replyMessage.path("payload"),
-            replyChannel.document(), "reply message '" + expectedMessage + "' payload");
+            replyMessageRef.document(), "reply message '" + expectedMessage + "' payload");
 
         AsyncApiReplyPin.CorrelationCarrier carrier = selected.correlationCarrier == null
             || selected.correlationCarrier.isBlank()
@@ -297,7 +313,7 @@ final class AsyncApiImportEngine {
             ackStatus = Optional.of(Integer.parseInt(status));
         }
 
-        AsyncApiSecurityConstraint security = security(closure, initiatingOp, initiatingDoc, selected.security);
+        AsyncApiSecurityConstraint security = security(closure, replyNode, replyRef.document(), selected.security);
 
         ObjectNode sourceDigestNode = JSON.createObjectNode();
         sourceDigestNode.put("channel", replyChannel.channelKey());
@@ -440,9 +456,7 @@ final class AsyncApiImportEngine {
             }
             var target = closure.dereference(entry, operationDoc);
             ObjectNode schemeObj = requireObject(target.node(), "AsyncAPI security scheme " + schemeName);
-            String type = text(schemeObj.path("type").asString(""), "AsyncAPI security scheme type");
-            List<String> scopes = extractScopes(schemeObj);
-            result.put(schemeName, new AsyncApiSecurityRequirement(schemeName, type, scopes));
+            result.put(schemeName, securityRequirement(schemeName, schemeObj));
         }
         return result;
     }
@@ -455,8 +469,18 @@ final class AsyncApiImportEngine {
         if (!schemes.isObject() || !schemes.has(schemeName)) return Optional.empty();
         var target = closure.dereference(schemes.get(schemeName), closure.root());
         ObjectNode schemeObj = requireObject(target.node(), "components.securitySchemes." + schemeName);
+        return Optional.of(securityRequirement(schemeName, schemeObj));
+    }
+
+    private static AsyncApiSecurityRequirement securityRequirement(String schemeName, ObjectNode schemeObj) {
         String type = text(schemeObj.path("type").asString(""), "AsyncAPI security scheme type");
-        return Optional.of(new AsyncApiSecurityRequirement(schemeName, type, extractScopes(schemeObj)));
+        List<String> scopes = extractScopes(schemeObj);
+        if ("httpApiKey".equals(type)) {
+            String in = text(schemeObj.path("in").asString(""), "AsyncAPI httpApiKey security scheme 'in'");
+            String name = text(schemeObj.path("name").asString(""), "AsyncAPI httpApiKey security scheme 'name'");
+            return new AsyncApiSecurityRequirement(schemeName, type, scopes, Optional.of(in), Optional.of(name));
+        }
+        return new AsyncApiSecurityRequirement(schemeName, type, scopes);
     }
 
     private static List<String> extractScopes(ObjectNode schemeObj) {
@@ -488,18 +512,21 @@ final class AsyncApiImportEngine {
         return new ChannelRef(channelKey, channelNode, target.document());
     }
 
-    private static ObjectNode selectMessage(
+    private static MessageRef selectMessage(
         AsyncApiContractClosure.Resolved closure,
         ObjectNode containerNode,
         Path containerDoc,
         ChannelRef channel,
         String selectedMessageKey
     ) {
+        Map<String, JsonNode> rawChannelMessages = new LinkedHashMap<>();
         Map<String, AsyncApiContractClosure.RefTarget> channelMessages = new LinkedHashMap<>();
         JsonNode chMsgs = channel.node().path("messages");
         if (chMsgs.isObject()) {
-            chMsgs.properties().forEach(entry ->
-                channelMessages.put(entry.getKey(), closure.dereference(entry.getValue(), channel.document())));
+            chMsgs.properties().forEach(entry -> {
+                rawChannelMessages.put(entry.getKey(), entry.getValue());
+                channelMessages.put(entry.getKey(), closure.dereference(entry.getValue(), channel.document()));
+            });
         }
         Set<String> allowedKeys;
         if (containerNode.path("messages").isArray() && !containerNode.path("messages").isEmpty()) {
@@ -507,7 +534,15 @@ final class AsyncApiImportEngine {
             for (JsonNode ref : containerNode.path("messages")) {
                 require(ref.isObject() && ref.path("$ref").isString(),
                     "AsyncAPI 3.0 operation/reply messages entries must be $ref objects");
-                allowedKeys.add(lastRefSegment(ref.path("$ref").textValue()));
+                String refText = ref.path("$ref").textValue();
+                String key = lastRefSegment(refText);
+                var singleHop = closure.followSingleRef(ref, containerDoc);
+                JsonNode channelEntry = rawChannelMessages.get(key);
+                require(channelEntry != null && singleHop.document().equals(channel.document())
+                    && singleHop.node() == channelEntry,
+                    "AsyncAPI operation/reply message reference '" + refText
+                        + "' does not reference a message on channel '" + channel.channelKey() + "'");
+                allowedKeys.add(key);
             }
         } else {
             allowedKeys = channelMessages.keySet();
@@ -516,7 +551,9 @@ final class AsyncApiImportEngine {
             "selected AsyncAPI message '" + selectedMessageKey + "' was not discovered on channel '"
                 + channel.channelKey() + "'");
         var msgRef = channelMessages.get(selectedMessageKey);
-        return applyTraits(closure, requireObject(msgRef.node(), "message " + selectedMessageKey), msgRef.document());
+        ObjectNode merged = applyTraits(closure, requireObject(msgRef.node(), "message " + selectedMessageKey),
+            msgRef.document());
+        return new MessageRef(merged, msgRef.document());
     }
 
     /** Applies AsyncAPI 3.0 traits via RFC 7396 JSON Merge Patch (explicit object properties override traits). */
@@ -530,13 +567,47 @@ final class AsyncApiImportEngine {
             for (JsonNode traitEntry : source.path("traits")) {
                 var resolvedTrait = closure.dereference(traitEntry, doc);
                 ObjectNode traitObj = requireObject(resolvedTrait.node(), "AsyncAPI trait");
-                mergePatch(merged, traitObj);
+                ObjectNode rebased = (ObjectNode) rebaseRefs(traitObj, resolvedTrait.document(), doc);
+                mergePatch(merged, rebased);
             }
         }
         ObjectNode withoutTraits = source.deepCopy();
         withoutTraits.remove("traits");
         mergePatch(merged, withoutTraits);
         return merged;
+    }
+
+    /** Rebases relative $ref paths in a trait document onto the target owning document so later resolution preserves origin. */
+    private static JsonNode rebaseRefs(JsonNode node, Path fromDoc, Path toDoc) {
+        if (fromDoc.equals(toDoc)) {
+            return node.deepCopy();
+        }
+        if (node.isObject()) {
+            ObjectNode copy = JSON.createObjectNode();
+            node.properties().forEach(entry -> {
+                if ("$ref".equals(entry.getKey()) && entry.getValue().isString()) {
+                    String ref = entry.getValue().textValue();
+                    String[] split = ref.split("#", 2);
+                    Path targetDoc = split[0].isBlank()
+                        ? fromDoc
+                        : fromDoc.getParent().resolve(split[0]).toAbsolutePath().normalize();
+                    String filePart = targetDoc.equals(toDoc)
+                        ? ""
+                        : toDoc.getParent().relativize(targetDoc).toString().replace('\\', '/');
+                    String fragmentPart = split.length == 2 ? "#" + split[1] : "";
+                    copy.put("$ref", filePart + fragmentPart);
+                } else {
+                    copy.set(entry.getKey(), rebaseRefs(entry.getValue(), fromDoc, toDoc));
+                }
+            });
+            return copy;
+        }
+        if (node.isArray()) {
+            ArrayNode copy = JSON.createArrayNode();
+            node.forEach(item -> copy.add(rebaseRefs(item, fromDoc, toDoc)));
+            return copy;
+        }
+        return node.deepCopy();
     }
 
     private static void mergePatch(ObjectNode target, ObjectNode patch) {
@@ -594,8 +665,16 @@ final class AsyncApiImportEngine {
         if (!value.isObject()) return value.deepCopy();
         ObjectNode result = JSON.createObjectNode();
         value.properties().forEach(entry -> {
-            if (!entry.getValue().isNull()) {
-                result.set(entry.getKey(), normalizeSchema(entry.getValue()));
+            String keyword = entry.getKey();
+            JsonNode child = entry.getValue();
+            if (LITERAL_VALUE_KEYWORDS.contains(keyword)) {
+                result.set(keyword, child.deepCopy());
+            } else if (SCHEMA_MAP_KEYWORDS.contains(keyword) && child.isObject()) {
+                ObjectNode mapCopy = JSON.createObjectNode();
+                child.properties().forEach(member -> mapCopy.set(member.getKey(), normalizeSchema(member.getValue())));
+                result.set(keyword, mapCopy);
+            } else if (!child.isNull()) {
+                result.set(keyword, normalizeSchema(child));
             }
         });
         return result;
@@ -781,9 +860,10 @@ final class AsyncApiImportEngine {
     }
 
     private static String lastRefSegment(String ref) {
-        int slash = ref.lastIndexOf('/');
-        require(slash >= 0 && slash < ref.length() - 1, "invalid AsyncAPI $ref segment: " + ref);
-        return ref.substring(slash + 1).replace("~1", "/").replace("~0", "~");
+        String fragment = ref.contains("#") ? AsyncApiContractClosure.percentDecode(ref.substring(ref.indexOf('#') + 1), ref) : ref;
+        int slash = fragment.lastIndexOf('/');
+        require(slash >= 0 && slash < fragment.length() - 1, "invalid AsyncAPI $ref segment: " + ref);
+        return fragment.substring(slash + 1).replace("~1", "/").replace("~0", "~");
     }
 
     private static ObjectNode requireObject(JsonNode node, String label) {
@@ -806,6 +886,9 @@ final class AsyncApiImportEngine {
     }
 
     private record ChannelRef(String channelKey, ObjectNode node, Path document) {
+    }
+
+    private record MessageRef(ObjectNode node, Path document) {
     }
 
     record ImportedArtifacts(

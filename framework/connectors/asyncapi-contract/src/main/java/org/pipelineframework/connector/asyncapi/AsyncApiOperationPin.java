@@ -128,6 +128,18 @@ public record AsyncApiOperationPin(
                 throw new IllegalArgumentException("AsyncAPI reply pin must be required");
             }
         }
+        if (AsyncApiProtocol.EVENTBRIDGE.equals(channelBinding.protocol())) {
+            if (!headerSources.isEmpty()) {
+                throw new IllegalArgumentException(
+                    "EventBridge does not support custom message headers; remove headerSources");
+            }
+            if (reply.isPresent()
+                && (reply.orElseThrow().headerCorrelationPointer().isPresent()
+                    || reply.orElseThrow().headerAddressPointer().isPresent())) {
+                throw new IllegalArgumentException(
+                    "EventBridge does not support $message.header#/ reply pointers; use $message.payload#/");
+            }
+        }
         validateRuntimeCollisions(headerSources, cloudEvents, providerIdempotencyKey, reply, payloadSchema);
         sourceFingerprint = digest(sourceFingerprint, "AsyncAPI sourceFingerprint");
         operationFingerprint = digest(operationFingerprint, "AsyncAPI operationFingerprint");

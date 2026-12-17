@@ -104,6 +104,21 @@ class AwsSqsAsyncApiReplyAdapterTest {
             new AsyncApiOperationRepresentationBinding("asyncapi.receipt", AsyncApiRepresentationMode.DIRECT, Optional.empty(), Optional.empty(), SHA),
             new AsyncApiOperationRepresentationBinding("asyncapi.risk.reply", AsyncApiRepresentationMode.DIRECT, Optional.empty(), Optional.empty(), SHA)
         )).json());
+        var opDescriptor = new org.pipelineframework.connector.ConnectorOperationDescriptor(
+            op.operation(), ConnectorOperationKind.COMMAND, op.majorVersion(), Optional.empty(),
+            Optional.of(op.commandCapabilities()), Optional.empty(), Optional.empty(),
+            Optional.of(new org.pipelineframework.connector.ConnectorOperationTypeContract(
+                op.inputType(), Optional.of(op.outputType()))),
+            List.of(reply.descriptor()));
+        var providerArtifact = new org.pipelineframework.connector.ConnectorProviderArtifactDescriptor(
+            new org.pipelineframework.connector.ConnectorProviderDescriptor(
+                AsyncApiConnector.PROVIDER_ID,
+                new org.pipelineframework.connector.ConnectorProviderVersion(1, 0),
+                Optional.empty()),
+            List.of(opDescriptor), List.of());
+        Files.writeString(meta.resolve("connector-providers.json"),
+            org.pipelineframework.connector.ConnectorProviderArtifacts.json(
+                org.pipelineframework.connector.ConnectorProviderArtifacts.manifestFromArtifacts(List.of(providerArtifact))));
 
         AwaitCoordinator coordinator = mock(AwaitCoordinator.class);
         PipelineExecutionService executions = mock(PipelineExecutionService.class);

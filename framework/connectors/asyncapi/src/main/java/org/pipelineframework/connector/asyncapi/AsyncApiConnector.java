@@ -280,15 +280,37 @@ public final class AsyncApiConnector implements ConnectorProvider<AsyncApiProvid
         Optional<Instance<AsyncApiTransportProvider<?>>> cdiTransports,
         ClassLoader classLoader
     ) {
+        List<AsyncApiTransportProvider<?>> cdi = new ArrayList<>();
+        cdiTransports.ifPresent(transports -> transports.forEach(cdi::add));
+        List<AsyncApiTransportProvider<?>> spi = new ArrayList<>();
+        ServiceLoader.load(AsyncApiTransportProvider.class, classLoader).forEach(spi::add);
+        return mergeDiscoveredTransports(cdi, spi);
+    }
+
+    static Collection<AsyncApiTransportProvider<?>> mergeDiscoveredTransports(
+        Collection<? extends AsyncApiTransportProvider<?>> cdiProviders,
+        Collection<? extends AsyncApiTransportProvider<?>> spiProviders
+    ) {
         List<AsyncApiTransportProvider<?>> found = new ArrayList<>();
-        Set<Class<?>> seen = new HashSet<>();
-        cdiTransports.ifPresent(transports -> {
-            for (AsyncApiTransportProvider<?> provider : transports) {
-                if (seen.add(provider.getClass())) found.add(provider);
+        Set<Class<?>> cdiClasses = new HashSet<>();
+        Set<Class<?>> spiClasses = new HashSet<>();
+        for (AsyncApiTransportProvider<?> provider : cdiProviders) {
+            Objects.requireNonNull(provider, "AsyncAPI transport provider must not be null");
+            found.add(provider);
+            cdiClasses.add(provider.getClass());
+        }
+        for (AsyncApiTransportProvider<?> provider : spiProviders) {
+            Objects.requireNonNull(provider, "AsyncAPI transport provider must not be null");
+            Class<?> spiClass = provider.getClass();
+            // Deduplicate only when CDI already provides this exact implementation or a client-proxy subclass of it;
+            // unrelated CDI and SPI implementations advertising the same protocol are both retained so indexTransports fails closed.
+            boolean suppliedByCdi = cdiClasses.stream().anyMatch(spiClass::isAssignableFrom);
+            if (suppliedByCdi) {
+                continue;
             }
-        });
-        for (AsyncApiTransportProvider<?> provider : ServiceLoader.load(AsyncApiTransportProvider.class, classLoader)) {
-            if (seen.add(provider.getClass())) found.add(provider);
+            if (spiClasses.add(spiClass)) {
+                found.add(provider);
+            }
         }
         return List.copyOf(found);
     }

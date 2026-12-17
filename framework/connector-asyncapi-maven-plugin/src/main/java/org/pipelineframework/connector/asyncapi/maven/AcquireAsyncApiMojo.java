@@ -2,6 +2,7 @@ package org.pipelineframework.connector.asyncapi.maven;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -55,12 +56,19 @@ public final class AcquireAsyncApiMojo extends AbstractMojo {
         }
     }
 
-    private static byte[] fetch(HttpClient client, URI uri, Duration timeout) throws IOException, InterruptedException {
+    static byte[] fetch(HttpClient client, URI uri, Duration timeout) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).GET().build();
-        HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new IOException("AsyncAPI contract fetch returned HTTP " + response.statusCode() + " for " + uri);
+        HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        try (InputStream body = response.body()) {
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new IOException("AsyncAPI contract fetch returned HTTP " + response.statusCode() + " for " + uri);
+            }
+            byte[] bytes = body.readNBytes(ContractAcquisition.MAX_DOCUMENT_BYTES + 1);
+            if (bytes.length > ContractAcquisition.MAX_DOCUMENT_BYTES) {
+                throw new IOException("AsyncAPI contract response exceeds maximum size ("
+                    + ContractAcquisition.MAX_DOCUMENT_BYTES + " bytes) for " + uri);
+            }
+            return bytes;
         }
-        return response.body();
     }
 }

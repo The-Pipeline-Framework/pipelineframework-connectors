@@ -26,12 +26,12 @@ public final class AsyncApiWireValueValidator {
             return;
         }
         alternatives(value, schema, owner, path, depth);
-        if (schema.has("const") && !schema.get("const").equals(value)) {
+        if (schema.has("const") && !jsonEquals(schema.get("const"), value)) {
             throw new IllegalArgumentException("AsyncAPI wire value disagrees with const at " + path);
         }
         if (schema.path("enum").isArray()) {
             boolean allowed = false;
-            for (JsonNode candidate : schema.path("enum")) allowed |= candidate.equals(value);
+            for (JsonNode candidate : schema.path("enum")) allowed |= jsonEquals(candidate, value);
             if (!allowed) throw new IllegalArgumentException("AsyncAPI wire value is outside enum at " + path);
         }
         if (!matchesType(value, schema.path("type"))) {
@@ -95,13 +95,43 @@ public final class AsyncApiWireValueValidator {
         return switch (type) {
             case "null" -> value.isNull();
             case "boolean" -> value.isBoolean();
-            case "integer" -> value.isIntegralNumber();
+            case "integer" -> value.isIntegralNumber()
+                || (value.isNumber() && isMathematicalInteger(value.decimalValue()));
             case "number" -> value.isNumber();
             case "string" -> value.isString();
             case "array" -> value.isArray();
             case "object" -> value.isObject();
             default -> false;
         };
+    }
+
+    private static boolean isMathematicalInteger(BigDecimal value) {
+        return value.stripTrailingZeros().scale() <= 0;
+    }
+
+    private static boolean jsonEquals(JsonNode left, JsonNode right) {
+        if (left == right) return true;
+        if (left == null || right == null) return false;
+        if (left.isNumber() && right.isNumber()) {
+            return left.decimalValue().compareTo(right.decimalValue()) == 0;
+        }
+        if (left.isObject() && right.isObject()) {
+            if (left.size() != right.size()) return false;
+            for (Map.Entry<String, JsonNode> entry : left.properties()) {
+                if (!right.has(entry.getKey()) || !jsonEquals(entry.getValue(), right.get(entry.getKey()))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (left.isArray() && right.isArray()) {
+            if (left.size() != right.size()) return false;
+            for (int index = 0; index < left.size(); index++) {
+                if (!jsonEquals(left.get(index), right.get(index))) return false;
+            }
+            return true;
+        }
+        return left.equals(right);
     }
 
     private static void object(JsonNode value, JsonNode schema, AsyncApiWireSchema owner, String path, int depth) {

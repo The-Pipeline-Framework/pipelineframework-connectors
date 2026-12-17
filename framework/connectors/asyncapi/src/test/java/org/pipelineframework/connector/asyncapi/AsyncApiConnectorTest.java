@@ -300,4 +300,77 @@ class AsyncApiConnectorTest {
             List.of(op), List.of());
         return new ConnectorProviderManifestCatalog(List.of(ConnectorProviderArtifacts.manifestFromArtifacts(List.of(provider))));
     }
+
+    static class BaseHttpTransport implements AsyncApiTransportProvider<FakeConnection> {
+        @Override public Set<String> supportedProtocols() { return Set.of("http"); }
+        @Override public Class<FakeConnection> connectionType() { return FakeConnection.class; }
+        @Override public CompletionStage<AsyncApiPublishResult> send(AsyncApiPublishRequest<FakeConnection> req) {
+            return CompletableFuture.completedStage(new AsyncApiPublishResult.TerminalFailure("unused"));
+        }
+    }
+
+    static final class CdiProxyHttpTransport extends BaseHttpTransport {}
+
+    static final class UnrelatedCdiHttpTransport implements AsyncApiTransportProvider<FakeConnection> {
+        @Override public Set<String> supportedProtocols() { return Set.of("http"); }
+        @Override public Class<FakeConnection> connectionType() { return FakeConnection.class; }
+        @Override public CompletionStage<AsyncApiPublishResult> send(AsyncApiPublishRequest<FakeConnection> req) {
+            return CompletableFuture.completedStage(new AsyncApiPublishResult.TerminalFailure("unused"));
+        }
+    }
+
+    static final class SpiOnlyKafkaTransport implements AsyncApiTransportProvider<FakeConnection> {
+        @Override public Set<String> supportedProtocols() { return Set.of("kafka"); }
+        @Override public Class<FakeConnection> connectionType() { return FakeConnection.class; }
+        @Override public CompletionStage<AsyncApiPublishResult> send(AsyncApiPublishRequest<FakeConnection> req) {
+            return CompletableFuture.completedStage(new AsyncApiPublishResult.TerminalFailure("unused"));
+        }
+    }
+
+    @Test
+    void deduplicatesCdiProxySubclassAgainstServiceLoaderWhileStillRejectingTrueDuplicates() {
+        var cdiProxy = new CdiProxyHttpTransport();
+        var rawSpi = new BaseHttpTransport();
+        var unrelatedCdi = new UnrelatedCdiHttpTransport();
+        var spiKafka = new SpiOnlyKafkaTransport();
+
+        // CDI proxy + ServiceLoader raw class for same implementation must NOT crash startup; SPI-only kafka is retained.
+        var merged = AsyncApiConnector.mergeDiscoveredTransports(List.of(cdiProxy), List.of(rawSpi, spiKafka));
+        assertEquals(2, merged.size());
+        assertTrue(merged.contains(cdiProxy));
+        assertTrue(merged.contains(spiKafka));
+
+        // Unrelated CDI + SPI implementations advertising the same protocol are BOTH retained and fail closed on duplicate protocol.
+        var httpPin = new AsyncApiOperationPin(
+            "order.http.publish", 1, "OrderEvent", "Receipt", "orderEvents", "orderCreated", "application/json",
+            new AsyncApiChannelBindingPin("http", Optional.empty(), Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.of("/orders")),
+            AsyncApiCloudEventsPin.none(), PAYLOAD_SCHEMA, "asyncapi.order.payload", Optional.empty(), Map.of(),
+            AsyncApiSecurityConstraint.none(), Optional.empty(),
+            new AsyncApiAckPin(CommandMachineConfirmation.PROVIDER_ACKNOWLEDGED, "asyncapi.publish.receipt",
+                AsyncApiAckPin.DEFAULT_RECEIPT_SCHEMA),
+            Optional.empty(), SHA);
+        var conflictingCdiAndSpi = AsyncApiConnector.mergeDiscoveredTransports(List.of(unrelatedCdi), List.of(rawSpi));
+        assertEquals(2, conflictingCdiAndSpi.size());
+        var conflictEx = assertThrows(IllegalStateException.class, () -> new AsyncApiConnector(
+            new AsyncApiOperationCatalog(List.of(httpPin)),
+            bindingsFor(httpPin),
+            manifestsFor(httpPin),
+            conflictingCdiAndSpi,
+            getClass().getClassLoader()));
+        assertTrue(conflictEx.getMessage().contains("duplicate AsyncAPI transport provider registered for protocol: http"),
+            conflictEx.getMessage());
+
+        // Two distinct CDI providers claiming the same protocol still fail closed during connector construction.
+        var duplicateCdi = AsyncApiConnector.mergeDiscoveredTransports(List.of(cdiProxy, rawSpi), List.of());
+        assertEquals(2, duplicateCdi.size());
+        var dupCdiEx = assertThrows(IllegalStateException.class, () -> new AsyncApiConnector(
+            new AsyncApiOperationCatalog(List.of(httpPin)),
+            bindingsFor(httpPin),
+            manifestsFor(httpPin),
+            duplicateCdi,
+            getClass().getClassLoader()));
+        assertTrue(dupCdiEx.getMessage().contains("duplicate AsyncAPI transport provider registered for protocol: http"),
+            dupCdiEx.getMessage());
+    }
 }
