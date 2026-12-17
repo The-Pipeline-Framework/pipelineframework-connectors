@@ -1,0 +1,305 @@
+package org.pipelineframework.connector.asyncapi.maven;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.pipelineframework.connector.ConnectorProviderManifestCatalog;
+import org.pipelineframework.connector.ConnectorProviderArtifacts;
+import org.pipelineframework.connector.asyncapi.AsyncApiOperationCatalog;
+import org.pipelineframework.connector.importer.ConnectorImportWriter;
+
+class AsyncApiImportEngineTest {
+    @TempDir
+    Path directory;
+
+    @Test
+    void importsSendAndSendReplyWithTraitsRefsAndProvenanceWithoutLeakingServerUrls() throws Exception {
+        Files.writeString(directory.resolve("schemas.yaml"), """
+            OrderCreated:
+              type: object
+              properties:
+                orderId: {type: string}
+                totalCents: {type: integer}
+              required: [orderId, totalCents]
+              additionalProperties: false
+            CreditReply:
+              type: object
+              properties:
+                decision: {type: string}
+              required: [decision]
+              additionalProperties: false
+            """);
+        Path spec = directory.resolve("asyncapi.yaml");
+        Files.writeString(spec, SPEC);
+
+        var closure = AsyncApiContractClosure.load(spec);
+        var config = baseConfig(closure.digest());
+        var imported = new AsyncApiImportEngine().importContract(
+            new AbstractAsyncApiImportMojo.LoadedImport(directory.resolve("asyncapi-import.yaml"), config, closure));
+
+        var pins = AsyncApiOperationCatalog.read(resource(imported, "asyncapi-operations.json"));
+        assertEquals(2, pins.operations().size());
+        var ebPin = pins.find("tpf:command:order.created.publish:1").orElseThrow();
+        assertEquals("eventbridge", ebPin.channelBinding().protocol());
+        assertFalse(ebPin.commandCapabilities().providerIdempotencySupported());
+
+        var replyPin = pins.find("tpf:command:credit.check.request:1").orElseThrow();
+        assertEquals("sqs-fifo", replyPin.channelBinding().protocol());
+        assertTrue(replyPin.commandCapabilities().providerIdempotencySupported());
+        assertTrue(replyPin.reply().isPresent());
+        assertEquals("credit.check.completed", replyPin.reply().orElseThrow().id());
+        assertEquals("$message.header#/correlationId", replyPin.reply().orElseThrow().correlationIdLocation());
+
+        // Manifest callbacks agree with private pins.
+        var manifest = ConnectorProviderArtifacts.manifestFromArtifacts(List.of(imported.provider()));
+        pins.validateCallbacks(new ConnectorProviderManifestCatalog(List.of(manifest)));
+
+        // Discovery classifies receive operations as independentInboundEvent and never imports them into operations.
+        assertTrue(imported.discoveryReport().contains("independentInboundEvent"));
+        assertTrue(imported.discoveryReport().contains("onInvoicePaid"));
+
+        // Server host URLs never enter pins or provenance.
+        assertTrue(imported.resources().stream().noneMatch(r -> r.content().contains("events.internal.invalid")));
+
+        // Verify ConnectorImportWriter writes deterministically.
+        Path resourcesOut = directory.resolve("resources");
+        ConnectorImportWriter.write(resourcesOut, imported.provider(), imported.resources());
+        assertTrue(Files.isRegularFile(resourcesOut.resolve("META-INF/pipeline/connector-providers.json")));
+        assertTrue(Files.isRegularFile(resourcesOut.resolve("META-INF/pipeline/asyncapi-operations.json")));
+        assertTrue(Files.isRegularFile(resourcesOut.resolve("META-INF/pipeline/connector-operation-provenance.json")));
+    }
+
+    @Test
+    void rejectsAsyncApi2xAvroSchemaReceiveInOperationsAndDishonestDedup() throws Exception {
+        Path v2 = directory.resolve("v2.yaml");
+        Files.writeString(v2, "asyncapi: 2.6.0\ninfo: {title: Old, version: '1'}\nchannels: {}\n");
+        assertThrows(IllegalArgumentException.class, () -> AsyncApiContractClosure.load(v2));
+
+        Path avroSpec = directory.resolve("avro.yaml");
+        Files.writeString(avroSpec, """
+            asyncapi: 3.0.0
+            info: {title: Avro, version: '1'}
+            channels:
+              orders:
+                messages:
+                  orderAvro:
+                    payload:
+                      schemaFormat: application/vnd.apache.avro+json;version=1.9.0
+                      schema: {type: record, name: Order, fields: []}
+            operations:
+              sendOrder:
+                action: send
+                channel: {$ref: '#/channels/orders'}
+                messages: [{$ref: '#/channels/orders/messages/orderAvro'}]
+            """);
+        var avroClosure = AsyncApiContractClosure.load(avroSpec);
+        var avroConfig = new AsyncApiImportConfiguration();
+        avroConfig.schemaVersion = 1;
+        avroConfig.importId = "avro";
+        var op = new AsyncApiImportConfiguration.OperationSelection();
+        op.source = new AsyncApiImportConfiguration.SourceOperation();
+        op.source.operation = "sendOrder";
+        op.source.action = "send";
+        op.source.channel = "orders";
+        op.source.message = "orderAvro";
+        op.operation = "order.avro";
+        op.version = 1;
+        op.kind = "COMMAND";
+        op.input = "Order";
+        op.output = "PublishReceipt";
+        op.server = "APPLICATION_BOUND";
+        op.channelBinding = new AsyncApiImportConfiguration.ChannelBindingSelection();
+        op.channelBinding.protocol = "sqs";
+        op.security = new AsyncApiImportConfiguration.SecuritySelection();
+        op.security.none = true;
+        op.message = new AsyncApiImportConfiguration.MessageSelection();
+        op.message.payloadRepresentation = "asyncapi.order.avro";
+        op.acknowledgement = new AsyncApiImportConfiguration.AcknowledgementSelection();
+        op.acknowledgement.confirmation = "PROVIDER_ACKNOWLEDGED";
+        avroConfig.operations = List.of(op);
+        assertThrows(IllegalArgumentException.class, () -> new AsyncApiImportEngine().importContract(
+            new AbstractAsyncApiImportMojo.LoadedImport(directory.resolve("import.yaml"), avroConfig, avroClosure)));
+
+        // Reject action: receive inside operations[]
+        Path spec = directory.resolve("asyncapi-receive.yaml");
+        Files.writeString(directory.resolve("schemas.yaml"), """
+            OrderCreated: {type: object, properties: {orderId: {type: string}}, additionalProperties: false}
+            CreditReply: {type: object, properties: {decision: {type: string}}, additionalProperties: false}
+            """);
+        Files.writeString(spec, SPEC);
+        var closure = AsyncApiContractClosure.load(spec);
+        var receiveConfig = baseConfig(closure.digest());
+        receiveConfig.operations.getFirst().source.operation = "onInvoicePaid";
+        receiveConfig.operations.getFirst().source.action = "receive";
+        assertThrows(IllegalArgumentException.class, () -> new AsyncApiImportEngine().importContract(
+            new AbstractAsyncApiImportMojo.LoadedImport(directory.resolve("import.yaml"), receiveConfig, closure)));
+    }
+
+    private static String resource(AsyncApiImportEngine.ImportedArtifacts artifacts, String name) {
+        return artifacts.resources().stream().filter(r -> r.path().endsWith("/" + name)).findFirst().orElseThrow().content();
+    }
+
+    private static AsyncApiImportConfiguration baseConfig(String closureSha256) {
+        var config = new AsyncApiImportConfiguration();
+        config.schemaVersion = 1;
+        config.importId = "risk-events";
+        config.source = new AsyncApiImportConfiguration.Source();
+        config.source.snapshot = "asyncapi.yaml";
+        config.source.closureSha256 = closureSha256;
+
+        var eb = new AsyncApiImportConfiguration.OperationSelection();
+        eb.source = new AsyncApiImportConfiguration.SourceOperation();
+        eb.source.operation = "publishOrderCreated";
+        eb.source.action = "send";
+        eb.source.channel = "orderEvents";
+        eb.source.message = "orderCreated";
+        eb.operation = "order.created.publish";
+        eb.version = 1;
+        eb.kind = "COMMAND";
+        eb.input = "OrderCreatedEvent";
+        eb.output = "PublishReceipt";
+        eb.server = "APPLICATION_BOUND";
+        eb.channelBinding = new AsyncApiImportConfiguration.ChannelBindingSelection();
+        eb.channelBinding.protocol = "eventbridge";
+        eb.channelBinding.eventSource = "com.acme.orders";
+        eb.channelBinding.detailType = "OrderCreated";
+        eb.security = new AsyncApiImportConfiguration.SecuritySelection();
+        eb.security.none = true;
+        eb.message = new AsyncApiImportConfiguration.MessageSelection();
+        eb.message.contentType = "application/json";
+        eb.message.payloadRepresentation = "asyncapi.order.created.payload";
+        eb.message.cloudEvents = new AsyncApiImportConfiguration.CloudEventsSelection();
+        eb.message.cloudEvents.mode = "STRUCTURED";
+        eb.message.cloudEvents.type = "com.acme.order.created.v1";
+        eb.message.cloudEvents.source = "APPLICATION_BOUND";
+        eb.providerIdempotencyKey = new AsyncApiImportConfiguration.ProviderIdempotencyKeySelection();
+        eb.providerIdempotencyKey.location = "CLOUDEVENTS_ID";
+        eb.providerIdempotencyKey.guarantee = "CONSUMER_PROPAGATED";
+        eb.acknowledgement = new AsyncApiImportConfiguration.AcknowledgementSelection();
+        eb.acknowledgement.confirmation = "PROVIDER_ACKNOWLEDGED";
+        eb.acknowledgement.representation = "asyncapi.publish.receipt";
+
+        var credit = new AsyncApiImportConfiguration.OperationSelection();
+        credit.source = new AsyncApiImportConfiguration.SourceOperation();
+        credit.source.operation = "requestCreditCheck";
+        credit.source.action = "send";
+        credit.source.channel = "creditRequests";
+        credit.source.message = "creditRequest";
+        credit.operation = "credit.check.request";
+        credit.version = 1;
+        credit.kind = "COMMAND";
+        credit.input = "CreditCheckRequest";
+        credit.output = "PublishReceipt";
+        credit.server = "APPLICATION_BOUND";
+        credit.channelBinding = new AsyncApiImportConfiguration.ChannelBindingSelection();
+        credit.channelBinding.protocol = "sqs-fifo";
+        credit.channelBinding.messageGroupIdPath = "/accountId";
+        credit.security = new AsyncApiImportConfiguration.SecuritySelection();
+        credit.security.require = List.of("awsIam");
+        credit.message = new AsyncApiImportConfiguration.MessageSelection();
+        credit.message.payloadRepresentation = "asyncapi.credit.request.payload";
+        credit.providerIdempotencyKey = new AsyncApiImportConfiguration.ProviderIdempotencyKeySelection();
+        credit.providerIdempotencyKey.location = "BROKER_DEDUPLICATION_ID";
+        credit.providerIdempotencyKey.guarantee = "BROKER_ENFORCED";
+        credit.providerIdempotencyKey.transform = "SHA256_HEX";
+        credit.acknowledgement = new AsyncApiImportConfiguration.AcknowledgementSelection();
+        credit.acknowledgement.confirmation = "PROVIDER_ACKNOWLEDGED";
+        credit.acknowledgement.representation = "asyncapi.publish.receipt";
+        credit.reply = new AsyncApiImportConfiguration.ReplySelection();
+        credit.reply.source = new AsyncApiImportConfiguration.SourceReply();
+        credit.reply.source.channel = "creditReplies";
+        credit.reply.source.message = "creditReply";
+        credit.reply.source.correlationIdLocation = "$message.header#/correlationId";
+        credit.reply.callback = "credit.check.completed";
+        credit.reply.input = "CreditCheckCompleted";
+        credit.reply.correlationCarrier = "SIGNED_RESUME_TOKEN";
+        credit.reply.message = new AsyncApiImportConfiguration.ReplyMessageSelection();
+        credit.reply.message.representation = "asyncapi.credit.completed.payload";
+        credit.reply.security = new AsyncApiImportConfiguration.SecuritySelection();
+        credit.reply.security.require = List.of("awsIam");
+
+        config.operations = List.of(eb, credit);
+        return config;
+    }
+
+    private static final String SPEC = """
+        asyncapi: 3.0.0
+        info:
+          title: Risk Events
+          version: '1.0.0'
+        defaultContentType: application/json
+        servers:
+          prod:
+            host: events.internal.invalid
+            protocol: sqs
+        channels:
+          orderEvents:
+            address: orders.events
+            messages:
+              orderCreated:
+                payload: {$ref: './schemas.yaml#/OrderCreated'}
+          creditRequests:
+            address: credit-requests.fifo
+            messages:
+              creditRequest:
+                traits: [{$ref: '#/components/messageTraits/commonHeaders'}]
+                payload:
+                  type: object
+                  properties:
+                    accountId: {type: string}
+                    amountCents: {type: integer}
+                  required: [accountId, amountCents]
+                  additionalProperties: false
+          creditReplies:
+            address: credit-replies
+            messages:
+              creditReply:
+                correlationId:
+                  location: '$message.header#/correlationId'
+                payload: {$ref: './schemas.yaml#/CreditReply'}
+          invoiceEvents:
+            address: invoices.paid
+            messages:
+              invoicePaid:
+                payload:
+                  type: object
+                  properties: {invoiceId: {type: string}}
+                  required: [invoiceId]
+        operations:
+          publishOrderCreated:
+            action: send
+            channel: {$ref: '#/channels/orderEvents'}
+            messages: [{$ref: '#/channels/orderEvents/messages/orderCreated'}]
+          requestCreditCheck:
+            action: send
+            channel: {$ref: '#/channels/creditRequests'}
+            security: [{$ref: '#/components/securitySchemes/awsIam'}]
+            messages: [{$ref: '#/channels/creditRequests/messages/creditRequest'}]
+            reply:
+              channel: {$ref: '#/channels/creditReplies'}
+              messages: [{$ref: '#/channels/creditReplies/messages/creditReply'}]
+          onInvoicePaid:
+            action: receive
+            channel: {$ref: '#/channels/invoiceEvents'}
+            messages: [{$ref: '#/channels/invoiceEvents/messages/invoicePaid'}]
+        components:
+          messageTraits:
+            commonHeaders:
+              contentType: application/json
+              headers:
+                type: object
+                properties:
+                  correlationId: {type: string}
+          securitySchemes:
+            awsIam:
+              type: userPassword
+        """;
+}

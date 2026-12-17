@@ -25,6 +25,12 @@ public final class VerifyOpenApiImportMojo extends AbstractOpenApiImportMojo {
                 Files.createDirectories(copied.getParent());
                 Files.copy(currentManifest, copied);
             }
+            Path currentProvenance = outputDirectory().resolve(ConnectorImportWriter.PROVENANCE_RESOURCE_PATH);
+            if (Files.isRegularFile(currentProvenance)) {
+                Path copied = temporary.resolve(ConnectorImportWriter.PROVENANCE_RESOURCE_PATH);
+                Files.createDirectories(copied.getParent());
+                Files.copy(currentProvenance, copied);
+            }
             ConnectorImportWriter.write(temporary, imported.provider(), imported.resources());
             for (var resource : imported.resources()) {
                 equal(temporary.resolve(resource.path()), outputDirectory().resolve(resource.path()));

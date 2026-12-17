@@ -56,8 +56,10 @@
     <modules>
         <module>framework/connector-maven-plugin</module><module>framework/connector-import-tooling</module>
         <module>framework/connector-mcp-maven-plugin</module><module>framework/connector-openapi-maven-plugin</module>
+        <module>framework/connector-asyncapi-maven-plugin</module>
         <module>framework/representation-provider-fixture</module><module>framework/representation-provider-opencsv</module>
         <module>framework/representation-provider-file</module><module>framework/representation-provider-http</module>
+        <module>framework/representation-provider-asyncapi</module>
         <module>framework/connectors</module><module>framework/host-oidc-quarkus</module>
         <module>framework/host-gmail</module><module>framework/host-microsoft-graph</module><module>framework/host-quickbooks-mcp</module>
     </modules>

@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 
 import org.pipelineframework.connector.ConnectorProviderArtifactDescriptor;
 import org.pipelineframework.connector.ConnectorProviderArtifacts;
@@ -21,9 +22,21 @@ import org.pipelineframework.connector.ConnectorProviderId;
 import org.pipelineframework.connector.ConnectorProviderManifest;
 import org.pipelineframework.connector.ConnectorProviderManifestLoader;
 import org.pipelineframework.connector.ConnectorProviderManifestReader;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
-/** Replaces one import-owned provider and writes its private resources deterministically. */
+/** Replaces one import-owned provider and merges shared manifest and provenance deterministically. */
 public final class ConnectorImportWriter {
+    public static final String PROVENANCE_RESOURCE_PATH = "META-INF/pipeline/connector-operation-provenance.json";
+    private static final ObjectMapper JSON = JsonMapper.builder()
+        .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+        .build();
+
     private ConnectorImportWriter() {
     }
 
@@ -40,10 +53,98 @@ public final class ConnectorImportWriter {
         if (contentByPath.containsKey(ConnectorProviderManifestLoader.RESOURCE_PATH)) {
             throw new IllegalArgumentException("Connector import resources must not replace the provider manifest directly");
         }
+        if (contentByPath.containsKey(PROVENANCE_RESOURCE_PATH)) {
+            Path provenancePath = checkedRoot.resolve(PROVENANCE_RESOURCE_PATH);
+            String merged = mergeProvenance(
+                provenancePath,
+                checkedReplacement.provider().id().value(),
+                contentByPath.get(PROVENANCE_RESOURCE_PATH));
+            contentByPath.put(PROVENANCE_RESOURCE_PATH, merged);
+        }
         Path manifestPath = checkedRoot.resolve(ConnectorProviderManifestLoader.RESOURCE_PATH);
         ConnectorProviderManifest manifest = replace(manifestPath, checkedReplacement);
         contentByPath.put(ConnectorProviderManifestLoader.RESOURCE_PATH, ConnectorProviderArtifacts.json(manifest));
         writeStaged(checkedRoot, contentByPath);
+    }
+
+    static String mergeProvenance(Path existingPath, String owningProvider, String incomingContent) throws IOException {
+        if (!Files.isRegularFile(existingPath)) {
+            return incomingContent;
+        }
+        JsonNode incoming = parseProvenance(incomingContent, "incoming connector provenance");
+        JsonNode existing = parseProvenance(Files.readString(existingPath, StandardCharsets.UTF_8),
+            "existing connector provenance");
+        Map<String, JsonNode> mergedByKey = new TreeMap<>();
+        collectImports(existing, mergedByKey, owningProvider, true);
+        collectImports(incoming, mergedByKey, owningProvider, false);
+        ObjectNode root = JSON.createObjectNode();
+        root.put("schemaVersion", 1);
+        ArrayNode imports = root.putArray("imports");
+        mergedByKey.values().forEach(entry -> imports.add(sorted(entry)));
+        try {
+            return JSON.writeValueAsString(sorted(root)) + "\n";
+        } catch (JacksonException failure) {
+            throw new IllegalArgumentException("unable to serialize merged connector operation provenance", failure);
+        }
+    }
+
+    private static JsonNode parseProvenance(String content, String label) {
+        try {
+            JsonNode node = JSON.readTree(content);
+            if (node == null || !node.isObject() || node.path("schemaVersion").asInt(-1) != 1
+                || !node.path("imports").isArray()) {
+                throw new IllegalArgumentException(label + " must be a schemaVersion 1 provenance document");
+            }
+            return node;
+        } catch (JacksonException failure) {
+            throw new IllegalArgumentException(label + " is not valid JSON", failure);
+        }
+    }
+
+    private static void collectImports(
+        JsonNode document,
+        Map<String, JsonNode> target,
+        String owningProvider,
+        boolean skipOwningProvider
+    ) {
+        for (JsonNode entry : document.path("imports")) {
+            if (!entry.isObject()) {
+                throw new IllegalArgumentException("connector provenance imports entries must be objects");
+            }
+            String provider = entry.path("provider").asString("").trim();
+            String importId = entry.path("importId").asString("").trim();
+            if (provider.isEmpty() || importId.isEmpty()) {
+                throw new IllegalArgumentException("connector provenance entry requires provider and importId");
+            }
+            if (skipOwningProvider && provider.equals(owningProvider)) {
+                continue;
+            }
+            if (!skipOwningProvider && !provider.equals(owningProvider)) {
+                throw new IllegalArgumentException(
+                    "incoming connector provenance entry belongs to provider '" + provider
+                        + "' instead of '" + owningProvider + "'");
+            }
+            String key = provider + ":" + importId;
+            if (target.putIfAbsent(key, entry) != null) {
+                throw new IllegalArgumentException("duplicate connector provenance entry: " + key);
+            }
+        }
+    }
+
+    private static JsonNode sorted(JsonNode value) {
+        if (value.isObject()) {
+            ObjectNode result = JSON.createObjectNode();
+            TreeMap<String, JsonNode> fields = new TreeMap<>();
+            value.properties().forEach(entry -> fields.put(entry.getKey(), entry.getValue()));
+            fields.forEach((name, child) -> result.set(name, sorted(child)));
+            return result;
+        }
+        if (value.isArray()) {
+            ArrayNode result = JSON.createArrayNode();
+            value.forEach(child -> result.add(sorted(child)));
+            return result;
+        }
+        return value.deepCopy();
     }
 
     private static ConnectorProviderManifest replace(
