@@ -35,6 +35,12 @@ public final class VerifyOpenApiImportMojo extends AbstractOpenApiImportMojo {
             for (var resource : imported.resources()) {
                 equal(temporary.resolve(resource.path()), outputDirectory().resolve(resource.path()));
             }
+            if (imported.provider().inboundEvents().isEmpty()
+                && Files.exists(outputDirectory().resolve(OpenApiImportEngine.INBOUND_PIN_PATH))) {
+                throw new IllegalArgumentException(
+                    "Obsolete OpenAPI inbound event catalogue present: "
+                        + outputDirectory().resolve(OpenApiImportEngine.INBOUND_PIN_PATH));
+            }
             equal(temporary.resolve(ConnectorProviderManifestLoader.RESOURCE_PATH), currentManifest);
         } catch (IOException | RuntimeException failure) {
             throw new MojoExecutionException("Committed OpenAPI import is stale; run openapi:refresh-import", failure);

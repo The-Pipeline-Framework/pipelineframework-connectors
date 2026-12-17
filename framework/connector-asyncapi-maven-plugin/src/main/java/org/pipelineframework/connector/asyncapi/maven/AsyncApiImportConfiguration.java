@@ -9,6 +9,7 @@ final class AsyncApiImportConfiguration {
     public String importId;
     public Source source;
     public List<OperationSelection> operations;
+    public List<InboundEventSelection> inboundEvents;
 
     static final class Source {
         public String snapshot;
@@ -103,5 +104,24 @@ final class AsyncApiImportConfiguration {
 
     static final class ReplyAcknowledgementSelection {
         public String status;
+    }
+
+    static final class InboundEventSelection {
+        public SourceOperation source;
+        public String event;
+        public int version;
+        public String input;
+        public String server;
+        public String protocol;
+        public SecuritySelection security;
+        public InboundMessageSelection message;
+        public ProviderIdempotencyKeySelection idempotencyKey;
+        public ReplyAcknowledgementSelection acknowledgement;
+    }
+
+    static final class InboundMessageSelection {
+        public String contentType;
+        public String representation;
+        public String cloudEventsMode;
     }
 }

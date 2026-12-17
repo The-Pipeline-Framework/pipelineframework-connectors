@@ -230,6 +230,70 @@ class AsyncApiImportEngineTest {
         return config;
     }
 
+    @Test
+    void importsReceiveOperationAsInboundEventTriggerInSchemaNineManifest() throws Exception {
+        Files.writeString(directory.resolve("schemas.yaml"), """
+            OrderCreated:
+              type: object
+              properties: {orderId: {type: string}}
+              required: [orderId]
+            CreditReply:
+              type: object
+              properties: {decision: {type: string}}
+              required: [decision]
+            """);
+        Path contract = directory.resolve("asyncapi-inbound.yaml");
+        Files.writeString(contract, SPEC);
+        var closure = AsyncApiContractClosure.load(contract);
+        AsyncApiImportConfiguration config = new AsyncApiImportConfiguration();
+        config.schemaVersion = 1;
+        config.importId = "invoices-inbound";
+        config.source = new AsyncApiImportConfiguration.Source();
+        config.source.snapshot = contract.toString();
+        var inbound = new AsyncApiImportConfiguration.InboundEventSelection();
+        inbound.source = new AsyncApiImportConfiguration.SourceOperation();
+        inbound.source.operation = "onInvoicePaid";
+        inbound.source.action = "receive";
+        inbound.source.channel = "invoiceEvents";
+        inbound.source.message = "invoicePaid";
+        inbound.event = "invoice.paid";
+        inbound.version = 1;
+        inbound.input = "InvoicePaid";
+        inbound.server = "APPLICATION_BOUND";
+        inbound.protocol = "http";
+        inbound.security = new AsyncApiImportConfiguration.SecuritySelection();
+        inbound.security.none = true;
+        inbound.message = new AsyncApiImportConfiguration.InboundMessageSelection();
+        inbound.message.cloudEventsMode = "STRUCTURED";
+        inbound.idempotencyKey = new AsyncApiImportConfiguration.ProviderIdempotencyKeySelection();
+        inbound.idempotencyKey.location = "CLOUDEVENTS_ID";
+        inbound.idempotencyKey.guarantee = "CONSUMER_PROPAGATED";
+        inbound.acknowledgement = new AsyncApiImportConfiguration.ReplyAcknowledgementSelection();
+        inbound.acknowledgement.status = "202";
+        config.inboundEvents = List.of(inbound);
+
+        Path importYaml = directory.resolve("asyncapi-import.yaml");
+        var artifacts = new AsyncApiImportEngine().importContract(
+            new AbstractAsyncApiImportMojo.LoadedImport(importYaml, config, closure));
+        assertEquals(1, artifacts.provider().inboundEvents().size());
+        assertEquals("invoice.paid", artifacts.provider().inboundEvents().getFirst().id());
+        var manifest = org.pipelineframework.connector.ConnectorProviderArtifacts.manifestFromArtifacts(
+            List.of(artifacts.provider()));
+        assertEquals(9, manifest.schemaVersion());
+        var inboundRes = artifacts.resources().stream()
+            .filter(r -> AsyncApiImportEngine.INBOUND_PIN_PATH.equals(r.path()))
+            .findFirst().orElseThrow();
+        var catalog = org.pipelineframework.connector.asyncapi.AsyncApiInboundEventCatalog.read(inboundRes.content());
+        assertEquals(1, catalog.events().size());
+        assertEquals("invoice.paid", catalog.events().getFirst().event());
+
+        // Reject action: send inside inboundEvents[]
+        inbound.source.operation = "publishOrderCreated";
+        inbound.source.action = "send";
+        assertThrows(IllegalArgumentException.class, () -> new AsyncApiImportEngine().importContract(
+            new AbstractAsyncApiImportMojo.LoadedImport(importYaml, config, closure)));
+    }
+
     private static final String SPEC = """
         asyncapi: 3.0.0
         info:

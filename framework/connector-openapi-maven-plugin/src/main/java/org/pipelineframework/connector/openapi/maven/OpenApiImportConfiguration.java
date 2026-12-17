@@ -9,6 +9,7 @@ public final class OpenApiImportConfiguration {
     public String importId;
     public Source source;
     public List<OperationSelection> operations = List.of();
+    public List<InboundEventSelection> inboundEvents = List.of();
 
     public static final class Source {
         public String snapshot;
@@ -80,5 +81,28 @@ public final class OpenApiImportConfiguration {
     public static final class ProviderIdempotencyKey {
         public String location;
         public String name;
+    }
+
+    public static final class InboundEventSelection {
+        public SourceWebhook source;
+        public String event;
+        public int version;
+        public String input;
+        public String server;
+        public RequestSelection request;
+        public SecuritySelection security;
+        public InboundIdempotencyKey idempotencyKey;
+        public AcknowledgementSelection acknowledgement;
+    }
+
+    public static final class SourceWebhook {
+        public String name;
+        public String method;
+        public String operationId;
+    }
+
+    public static final class InboundIdempotencyKey {
+        public String location;
+        public String target;
     }
 }

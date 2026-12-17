@@ -35,6 +35,12 @@ public final class VerifyAsyncApiImportMojo extends AbstractAsyncApiImportMojo {
             for (var resource : imported.resources()) {
                 equal(temporary.resolve(resource.path()), outputDirectory().resolve(resource.path()));
             }
+            if (imported.provider().inboundEvents().isEmpty()
+                && Files.exists(outputDirectory().resolve(AsyncApiImportEngine.INBOUND_PIN_PATH))) {
+                throw new IllegalArgumentException(
+                    "Obsolete AsyncAPI inbound event catalogue present: "
+                        + outputDirectory().resolve(AsyncApiImportEngine.INBOUND_PIN_PATH));
+            }
             equal(temporary.resolve(ConnectorProviderManifestLoader.RESOURCE_PATH), currentManifest);
         } catch (IOException | RuntimeException failure) {
             throw new MojoExecutionException("Committed AsyncAPI import is stale; run asyncapi:refresh-import", failure);
