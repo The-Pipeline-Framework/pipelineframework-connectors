@@ -35,13 +35,17 @@ class AwsSqsInboundEventAdapterTest {
         Message msg = Message.builder()
             .messageId("sqs-msg-1")
             .body("{\"orderId\":\"o1\"}")
+            .attributesWithStrings(Map.of("MessageDeduplicationId", "broker-dedup-1"))
             .messageAttributes(Map.of(
-                "ce-id", MessageAttributeValue.builder().dataType("String").stringValue("evt-1").build()))
+                "ce-id", MessageAttributeValue.builder().dataType("String").stringValue("evt-1").build(),
+                "messageDeduplicationId", MessageAttributeValue.builder().dataType("String").stringValue("spoofed").build(),
+                "messageId", MessageAttributeValue.builder().dataType("String").stringValue("spoofed-id").build()))
             .build();
         var disp = adapter.handleMessage("orders", "order.created", msg).await().atMost(Duration.ofSeconds(5));
         assertEquals(AwsSqsInboundDisposition.ACKNOWLEDGE, disp);
         verify(admission).admit(eq("orders"), eq("order.created"), eq("MESSAGE"), eq("application/json"),
-            eq(Map.of("ce-id", List.of("evt-1"), "MessageId", List.of("sqs-msg-1"))),
+            eq(Map.of("ce-id", List.of("evt-1"), "MessageDeduplicationId", List.of("broker-dedup-1"),
+                "MessageId", List.of("sqs-msg-1"))),
             eq("{\"orderId\":\"o1\"}".getBytes(StandardCharsets.UTF_8)), any());
 
         when(admission.admit(eq("orders"), eq("order.created"), eq("MESSAGE"),

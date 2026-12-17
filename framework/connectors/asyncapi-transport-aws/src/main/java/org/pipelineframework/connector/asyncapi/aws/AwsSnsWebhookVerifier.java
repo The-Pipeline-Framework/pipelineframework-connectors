@@ -1,7 +1,6 @@
 package org.pipelineframework.connector.asyncapi.aws;
 
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -12,13 +11,18 @@ import java.security.Signature;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Base64;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 import org.pipelineframework.config.pipeline.PipelineJson;
@@ -29,13 +33,20 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>Pins {@code SigningCertURL} strictly to official {@code https://sns.<region>.amazonaws.com/...pem}
  * endpoints (blocking SSRF, redirects, userinfo, query parameters, path traversal, and non-HTTPS URLs),
+ * validates structured signed fields ({@code MessageId} UUID, {@code Timestamp} ISO-8601, {@code TopicArn}
+ * ARN, single-line {@code Token}/{@code Subject}) before canonicalisation to prevent delimiter-shift forgery,
  * verifies RSA signatures ({@code SignatureVersion} 1 = SHA1withRSA, 2 = SHA256withRSA) against the exact
  * AWS SNS canonical string-to-sign, and separates {@code SubscriptionConfirmation} /
- * {@code UnsubscribeConfirmation} lifecycle messages from {@code Notification} event payloads so subscription
- * handshakes never trigger pipeline executions.</p>
+ * {@code UnsubscribeConfirmation} lifecycle messages from {@code Notification} event payloads. Unsigned SNS
+ * JSON {@code MessageAttributes} are intentionally excluded from the verified envelope.</p>
  */
 public final class AwsSnsWebhookVerifier {
     private static final Pattern SNS_HOST = Pattern.compile("^sns\\.[a-z0-9-]+\\.amazonaws\\.com$");
+    private static final Pattern UUID_PATTERN = Pattern.compile(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+    private static final Pattern SNS_TOPIC_ARN = Pattern.compile(
+        "^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_.-]+$");
+    private static final Pattern SINGLE_LINE_TOKEN = Pattern.compile("^[A-Za-z0-9+/=_-]{1,4096}$");
     private static final int MAX_CERT_BYTES = 65_536;
     private static final int MAX_CACHED_CERTS = 64;
     private static final Duration CERT_TIMEOUT = Duration.ofSeconds(5);
@@ -51,7 +62,7 @@ public final class AwsSnsWebhookVerifier {
         this.certificateLoader = Objects.requireNonNull(certificateLoader, "certificateLoader must not be null");
     }
 
-    /** Verifies the raw AWS SNS JSON webhook body and returns its typed envelope. */
+    /** Verifies the raw AWS SNS JSON webhook body and returns its cryptographically authenticated envelope. */
     public SnsWebhookEnvelope verify(byte[] rawBody) {
         Objects.requireNonNull(rawBody, "SNS webhook body must not be null");
         JsonNode root;
@@ -66,10 +77,10 @@ public final class AwsSnsWebhookVerifier {
         }
 
         String type = requireField(root, "Type");
-        String messageId = requireField(root, "MessageId");
-        String topicArn = requireField(root, "TopicArn");
-        String message = requireField(root, "Message");
-        String timestamp = requireField(root, "Timestamp");
+        String messageId = validateMessageId(requireField(root, "MessageId"));
+        String topicArn = validateTopicArn(requireField(root, "TopicArn"));
+        String message = requireStringAllowEmpty(root, "Message");
+        String timestamp = validateTimestamp(requireField(root, "Timestamp"));
         String signatureVersion = requireField(root, "SignatureVersion");
         String signatureB64 = requireField(root, "Signature");
         URI signingCertUrl = validateSnsCertUrl(requireField(root, "SigningCertURL"));
@@ -80,29 +91,29 @@ public final class AwsSnsWebhookVerifier {
             default -> throw new IllegalArgumentException("Unsupported SNS SignatureVersion: " + signatureVersion);
         };
 
+        Optional<String> subject = Optional.empty();
+        String token = "";
+        URI subscribeUrl = null;
+        switch (type) {
+            case "Notification" -> subject = optionalSubject(root);
+            case "SubscriptionConfirmation", "UnsubscribeConfirmation" -> {
+                token = validateToken(requireField(root, "Token"));
+                subscribeUrl = validateSnsHostUrl(requireField(root, "SubscribeURL"), "SubscribeURL");
+            }
+            default -> throw new IllegalArgumentException("Unsupported SNS message Type: " + type);
+        }
+
         String stringToSign = buildStringToSign(type, root);
         X509Certificate certificate = loadCertificate(signingCertUrl);
         verifySignature(certificate, algorithm, stringToSign, signatureB64);
 
         return switch (type) {
-            case "Notification" -> {
-                Optional<String> subject = optionalField(root, "Subject");
-                Map<String, String> attributes = extractMessageAttributes(root.path("MessageAttributes"));
-                yield new SnsWebhookEnvelope.Notification(
-                    topicArn, messageId, subject, message, timestamp, Map.copyOf(attributes));
-            }
+            case "Notification" -> new SnsWebhookEnvelope.Notification(
+                topicArn, messageId, subject, message, timestamp);
             case "SubscriptionConfirmation" -> new SnsWebhookEnvelope.SubscriptionConfirmation(
-                topicArn,
-                requireField(root, "Token"),
-                validateSnsHostUrl(requireField(root, "SubscribeURL"), "SubscribeURL"),
-                messageId,
-                timestamp);
+                topicArn, token, Objects.requireNonNull(subscribeUrl), messageId, timestamp);
             case "UnsubscribeConfirmation" -> new SnsWebhookEnvelope.UnsubscribeConfirmation(
-                topicArn,
-                requireField(root, "Token"),
-                validateSnsHostUrl(requireField(root, "SubscribeURL"), "SubscribeURL"),
-                messageId,
-                timestamp);
+                topicArn, token, Objects.requireNonNull(subscribeUrl), messageId, timestamp);
             default -> throw new IllegalArgumentException("Unsupported SNS message Type: " + type);
         };
     }
@@ -121,6 +132,9 @@ public final class AwsSnsWebhookVerifier {
     }
 
     private static URI validateSnsHostUrl(String rawUrl, String label) {
+        if (rawUrl.indexOf('\n') >= 0 || rawUrl.indexOf('\r') >= 0) {
+            throw new IllegalArgumentException("SNS " + label + " must not contain line breaks");
+        }
         URI uri;
         try {
             uri = URI.create(rawUrl.trim());
@@ -147,25 +161,74 @@ public final class AwsSnsWebhookVerifier {
         StringBuilder sb = new StringBuilder();
         switch (type) {
             case "Notification" -> {
-                appendField(sb, "Message", requireField(root, "Message"));
-                appendField(sb, "MessageId", requireField(root, "MessageId"));
-                optionalField(root, "Subject").ifPresent(subject -> appendField(sb, "Subject", subject));
-                appendField(sb, "Timestamp", requireField(root, "Timestamp"));
-                appendField(sb, "TopicArn", requireField(root, "TopicArn"));
+                appendField(sb, "Message", requireStringAllowEmpty(root, "Message"));
+                appendField(sb, "MessageId", validateMessageId(requireField(root, "MessageId")));
+                optionalSubject(root).ifPresent(subject -> appendField(sb, "Subject", subject));
+                appendField(sb, "Timestamp", validateTimestamp(requireField(root, "Timestamp")));
+                appendField(sb, "TopicArn", validateTopicArn(requireField(root, "TopicArn")));
                 appendField(sb, "Type", type);
             }
             case "SubscriptionConfirmation", "UnsubscribeConfirmation" -> {
-                appendField(sb, "Message", requireField(root, "Message"));
-                appendField(sb, "MessageId", requireField(root, "MessageId"));
-                appendField(sb, "SubscribeURL", requireField(root, "SubscribeURL"));
-                appendField(sb, "Timestamp", requireField(root, "Timestamp"));
-                appendField(sb, "Token", requireField(root, "Token"));
-                appendField(sb, "TopicArn", requireField(root, "TopicArn"));
+                appendField(sb, "Message", requireStringAllowEmpty(root, "Message"));
+                appendField(sb, "MessageId", validateMessageId(requireField(root, "MessageId")));
+                appendField(sb, "SubscribeURL",
+                    validateSnsHostUrl(requireField(root, "SubscribeURL"), "SubscribeURL").toASCIIString());
+                appendField(sb, "Timestamp", validateTimestamp(requireField(root, "Timestamp")));
+                appendField(sb, "Token", validateToken(requireField(root, "Token")));
+                appendField(sb, "TopicArn", validateTopicArn(requireField(root, "TopicArn")));
                 appendField(sb, "Type", type);
             }
             default -> throw new IllegalArgumentException("Unsupported SNS message Type: " + type);
         }
         return sb.toString();
+    }
+
+    private static String validateMessageId(String value) {
+        if (!UUID_PATTERN.matcher(value).matches()) {
+            throw new IllegalArgumentException("SNS MessageId must be a valid UUID");
+        }
+        return value;
+    }
+
+    private static String validateTopicArn(String value) {
+        if (!SNS_TOPIC_ARN.matcher(value).matches()) {
+            throw new IllegalArgumentException("SNS TopicArn must be a valid AWS SNS topic ARN");
+        }
+        return value;
+    }
+
+    private static String validateTimestamp(String value) {
+        if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
+            throw new IllegalArgumentException("SNS Timestamp must not contain line breaks");
+        }
+        try {
+            Instant.parse(value);
+        } catch (DateTimeParseException failure) {
+            throw new IllegalArgumentException("SNS Timestamp must be a valid ISO-8601 instant", failure);
+        }
+        return value;
+    }
+
+    private static String validateToken(String value) {
+        if (!SINGLE_LINE_TOKEN.matcher(value).matches()) {
+            throw new IllegalArgumentException("SNS Token must be a bounded single-line token");
+        }
+        return value;
+    }
+
+    private static Optional<String> optionalSubject(JsonNode root) {
+        JsonNode node = root.get("Subject");
+        if (node == null || node.isNull()) {
+            return Optional.empty();
+        }
+        if (!node.isString()) {
+            throw new IllegalArgumentException("SNS Subject must be a string when present");
+        }
+        String value = node.textValue();
+        if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
+            throw new IllegalArgumentException("SNS Subject must not contain line breaks");
+        }
+        return Optional.of(value);
     }
 
     private static void appendField(StringBuilder sb, String name, String value) {
@@ -221,8 +284,10 @@ public final class AwsSnsWebhookVerifier {
             .timeout(CERT_TIMEOUT)
             .GET()
             .build();
+        CompletableFuture<HttpResponse<byte[]>> exchange =
+            client.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
         try {
-            HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<byte[]> response = exchange.get(CERT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
             if (response.statusCode() != 200) {
                 throw new IllegalStateException("SNS certificate endpoint returned HTTP " + response.statusCode());
             }
@@ -232,26 +297,16 @@ public final class AwsSnsWebhookVerifier {
             }
             CertificateFactory factory = CertificateFactory.getInstance("X.509");
             return (X509Certificate) factory.generateCertificate(new ByteArrayInputStream(body));
-        } catch (IOException | GeneralSecurityException failure) {
+        } catch (TimeoutException timeout) {
+            exchange.cancel(true);
+            throw new IllegalStateException("Timed out fetching AWS SNS signing certificate", timeout);
+        } catch (ExecutionException | GeneralSecurityException failure) {
             throw new IllegalStateException("Failed to fetch or parse AWS SNS signing certificate", failure);
         } catch (InterruptedException interrupted) {
+            exchange.cancel(true);
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while fetching AWS SNS signing certificate", interrupted);
         }
-    }
-
-    private static Map<String, String> extractMessageAttributes(JsonNode attrsNode) {
-        if (attrsNode == null || !attrsNode.isObject()) {
-            return Map.of();
-        }
-        Map<String, String> result = new LinkedHashMap<>();
-        attrsNode.properties().forEach(entry -> {
-            JsonNode valueNode = entry.getValue().path("Value");
-            if (valueNode.isString()) {
-                result.put(entry.getKey(), valueNode.textValue());
-            }
-        });
-        return result;
     }
 
     private static String requireField(JsonNode root, String name) {
@@ -262,12 +317,12 @@ public final class AwsSnsWebhookVerifier {
         return node.textValue();
     }
 
-    private static Optional<String> optionalField(JsonNode root, String name) {
+    private static String requireStringAllowEmpty(JsonNode root, String name) {
         JsonNode node = root.get(name);
-        if (node == null || node.isNull() || !node.isString() || node.textValue().isBlank()) {
-            return Optional.empty();
+        if (node == null || !node.isString()) {
+            throw new IllegalArgumentException("SNS webhook missing required string field: " + name);
         }
-        return Optional.of(node.textValue());
+        return node.textValue();
     }
 
     /** Pluggable X.509 certificate loader for verified AWS SNS certificate URLs. */
@@ -276,7 +331,7 @@ public final class AwsSnsWebhookVerifier {
         X509Certificate load(URI verifiedCertUrl);
     }
 
-    /** Verified AWS SNS webhook envelope distinguishing lifecycle confirmations from event notifications. */
+    /** Verified AWS SNS webhook envelope carrying only cryptographically signed SNS fields. */
     public sealed interface SnsWebhookEnvelope
         permits SnsWebhookEnvelope.Notification,
             SnsWebhookEnvelope.SubscriptionConfirmation,
@@ -293,8 +348,7 @@ public final class AwsSnsWebhookVerifier {
             String messageId,
             Optional<String> subject,
             String message,
-            String timestamp,
-            Map<String, String> messageAttributes
+            String timestamp
         ) implements SnsWebhookEnvelope { }
 
         record SubscriptionConfirmation(

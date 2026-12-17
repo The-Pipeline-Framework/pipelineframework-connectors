@@ -121,13 +121,29 @@ public final class HttpInboundEventIngressProvider implements InboundEventIngres
     private static Optional<String> extractPointer(JsonNode root, String pointer) {
         JsonNode current = root;
         for (String raw : pointer.substring(1).split("/", -1)) {
-            String field = raw.replace("~1", "/").replace("~0", "~");
-            if (!current.isObject() || !current.has(field)) return Optional.empty();
-            current = current.get(field);
+            String segment = raw.replace("~1", "/").replace("~0", "~");
+            if (current.isObject()) {
+                if (!current.has(segment)) return Optional.empty();
+                current = current.get(segment);
+            } else if (current.isArray()) {
+                if (!segment.equals("0") && !segment.matches("[1-9][0-9]*")) {
+                    return Optional.empty();
+                }
+                int idx;
+                try {
+                    idx = Integer.parseInt(segment);
+                } catch (NumberFormatException overflow) {
+                    return Optional.empty();
+                }
+                if (idx < 0 || idx >= current.size()) return Optional.empty();
+                current = current.get(idx);
+            } else {
+                return Optional.empty();
+            }
         }
         if (!current.isValueNode() || current.isNull()) return Optional.empty();
-        String value = current.asString("").trim();
-        return value.isEmpty() ? Optional.empty() : Optional.of(value);
+        String value = current.asString("").strip();
+        return value.isBlank() ? Optional.empty() : Optional.of(value);
     }
 
     private EventArtifacts artifacts(ClassLoader loader) {

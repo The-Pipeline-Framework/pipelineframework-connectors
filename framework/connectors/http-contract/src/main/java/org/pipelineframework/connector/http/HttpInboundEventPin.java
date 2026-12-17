@@ -44,9 +44,23 @@ public record HttpInboundEventPin(
     ) {
         this(event, majorVersion, inputType, webhookName, method, mediaType, payloadSchema, payloadMappingKey,
             security, idempotencyHeader, idempotencyPayloadPointer, acknowledgementStatus, sourceFingerprint,
-            fingerprint(event, majorVersion, inputType, webhookName, method, mediaType, payloadSchema,
-                payloadMappingKey, security, idempotencyHeader, idempotencyPayloadPointer, acknowledgementStatus,
-                sourceFingerprint));
+            fingerprint(
+                ConnectorProviderId.of(event).value(),
+                majorVersion,
+                HttpParameterPin.requireText(inputType, "HTTP inbound event canonical input"),
+                HttpParameterPin.requireText(webhookName, "HTTP inbound event webhook name"),
+                HttpParameterPin.requireText(method, "HTTP inbound event method").toUpperCase(Locale.ROOT),
+                HttpRequestBodyPin.mediaType(mediaType),
+                Objects.requireNonNull(payloadSchema, "HTTP inbound event payload schema"),
+                ConnectorProviderId.of(payloadMappingKey).value(),
+                Objects.requireNonNull(security, "HTTP inbound event security constraint"),
+                Objects.requireNonNull(idempotencyHeader, "HTTP inbound event idempotencyHeader")
+                    .map(h -> HttpParameterPin.requireText(h, "HTTP inbound event idempotencyHeader")),
+                Objects.requireNonNull(idempotencyPayloadPointer, "HTTP inbound event idempotencyPayloadPointer")
+                    .map(HttpInboundEventPin::validatePointer),
+                acknowledgementStatus,
+                HttpParameterPin.requireText(sourceFingerprint, "HTTP inbound event source fingerprint")
+                    .toLowerCase(Locale.ROOT)));
     }
 
     public HttpInboundEventPin {

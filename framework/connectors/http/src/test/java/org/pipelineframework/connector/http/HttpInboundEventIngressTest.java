@@ -128,5 +128,35 @@ class HttpInboundEventIngressTest {
         } finally {
             Thread.currentThread().setContextClassLoader(original);
         }
+
+        // Verify array-index pointer extraction and lowercase method normalization in convenience constructor
+        var arraySchema = new HttpWireSchema("""
+            {"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}}}}}}
+            """);
+        var arrayPin = new HttpInboundEventPin(
+            "batch.settled", 1, PaymentSettled.class.getName(), "batchSettled",
+            "post", "APPLICATION/JSON", arraySchema, "http.event.batch.payload",
+            HttpSecurityConstraint.none(), Optional.empty(), Optional.of("/items/0/id"), 202, SHA);
+        assertEquals("POST", arrayPin.method());
+        assertEquals("application/json", arrayPin.mediaType());
+        Path arrDir = tempDir.resolve("arr");
+        Files.createDirectories(arrDir.resolve("META-INF/pipeline"));
+        var arrProvider = new ConnectorProviderArtifactDescriptor(
+            new ConnectorProviderDescriptor(HttpConnector.PROVIDER_ID, new ConnectorProviderVersion(1, 0), Optional.empty()),
+            List.of(), List.of(), List.of(arrayPin.descriptor()));
+        Files.writeString(arrDir.resolve("META-INF/pipeline/connector-providers.json"),
+            ConnectorProviderArtifacts.json(ConnectorProviderArtifacts.manifestFromArtifacts(List.of(arrProvider))));
+        Files.writeString(arrDir.resolve("META-INF/pipeline/http-inbound-events.json"),
+            new HttpInboundEventCatalog(List.of(arrayPin)).json());
+        try (var arrLoader = new URLClassLoader(new URL[]{arrDir.toUri().toURL()}, original)) {
+            var arrSelection = new InboundEventSelection(
+                ConnectorBindingName.of("psp"),
+                new ConnectorInboundEventIdentity(HttpConnector.PROVIDER_ID, "batch.settled", 1),
+                1, PaymentSettled.class.getName(), PaymentSettled.class.getName(),
+                TestAuthenticator.class.getName(), Optional.empty());
+            var extracted = provider.extractPinnedIdempotencyKey(arrSelection, "application/json", java.util.Map.of(),
+                "{\"items\":[{\"id\":\"arr-evt-1\"}]}".getBytes(StandardCharsets.UTF_8), arrLoader);
+            assertEquals(Optional.of("arr-evt-1"), extracted);
+        }
     }
 }

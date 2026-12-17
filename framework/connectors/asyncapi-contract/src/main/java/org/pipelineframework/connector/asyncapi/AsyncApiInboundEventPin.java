@@ -47,8 +47,21 @@ public record AsyncApiInboundEventPin(
     ) {
         this(event, majorVersion, inputType, channel, message, protocol, contentType, cloudEventsMode,
             payloadSchema, payloadMappingKey, security, idempotencyKey, acknowledgementStatus, sourceFingerprint,
-            fingerprint(event, majorVersion, inputType, channel, message, protocol, contentType, cloudEventsMode,
-                payloadSchema, payloadMappingKey, security, idempotencyKey, acknowledgementStatus, sourceFingerprint));
+            fingerprint(
+                ConnectorProviderId.of(event).value(),
+                majorVersion,
+                requireText(inputType, "inbound event input type"),
+                requireText(channel, "inbound event channel"),
+                requireText(message, "inbound event message"),
+                AsyncApiProtocol.normalize(protocol),
+                AsyncApiReplyPin.normalizeContentType(contentType),
+                Objects.requireNonNull(cloudEventsMode, "cloudEventsMode must not be null"),
+                Objects.requireNonNull(payloadSchema, "payloadSchema must not be null"),
+                ConnectorProviderId.of(payloadMappingKey).value(),
+                Objects.requireNonNull(security, "security must not be null"),
+                Objects.requireNonNull(idempotencyKey, "idempotencyKey must not be null"),
+                acknowledgementStatus,
+                digest(sourceFingerprint, "sourceFingerprint")));
     }
 
     public AsyncApiInboundEventPin {

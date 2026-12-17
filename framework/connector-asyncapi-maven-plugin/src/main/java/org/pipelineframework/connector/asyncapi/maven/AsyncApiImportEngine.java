@@ -87,9 +87,7 @@ final class AsyncApiImportEngine {
             descriptors, List.of(), inboundDescriptors);
         String provenance = provenance(importId, loaded.closure(), pins, opSelections, inboundPins, eventSelections);
         List<ConnectorImportResource> resources = new ArrayList<>();
-        if (!pins.isEmpty() || inboundPins.isEmpty()) {
-            resources.add(new ConnectorImportResource(PIN_PATH, new AsyncApiOperationCatalog(pins).json()));
-        }
+        resources.add(new ConnectorImportResource(PIN_PATH, new AsyncApiOperationCatalog(pins).json()));
         if (!inboundPins.isEmpty()) {
             resources.add(new ConnectorImportResource(INBOUND_PIN_PATH, new AsyncApiInboundEventCatalog(inboundPins).json()));
         }

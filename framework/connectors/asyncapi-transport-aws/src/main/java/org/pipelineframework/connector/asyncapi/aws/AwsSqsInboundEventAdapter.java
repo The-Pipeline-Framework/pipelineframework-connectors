@@ -53,23 +53,38 @@ public final class AwsSqsInboundEventAdapter {
         Map<String, String> attributes = new LinkedHashMap<>();
         if (message.hasMessageAttributes()) {
             for (Map.Entry<String, MessageAttributeValue> entry : message.messageAttributes().entrySet()) {
+                String key = entry.getKey();
+                if (key == null || isReservedBrokerIdentityAttribute(key)) {
+                    continue;
+                }
                 MessageAttributeValue value = entry.getValue();
                 if (value != null && value.stringValue() != null) {
-                    attributes.put(entry.getKey(), value.stringValue());
+                    attributes.put(key, value.stringValue());
                 }
             }
         }
         if (message.hasAttributes()) {
             message.attributesAsStrings().forEach((name, value) -> {
-                if (value != null && !attributes.containsKey(name)) {
+                if (name != null && value != null
+                    && (isReservedBrokerIdentityAttribute(name) || !containsIgnoreCase(attributes, name))) {
                     attributes.put(name, value);
                 }
             });
         }
-        if (message.messageId() != null && !message.messageId().isBlank() && !attributes.containsKey("MessageId")) {
+        if (message.messageId() != null && !message.messageId().isBlank()) {
             attributes.put("MessageId", message.messageId());
         }
         return handleRawRecord(bindingName, eventId, body, attributes, loader);
+    }
+
+    private static boolean isReservedBrokerIdentityAttribute(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return "messageid".equals(lower) || "messagededuplicationid".equals(lower);
+    }
+
+    private static boolean containsIgnoreCase(Map<String, String> map, String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return map.keySet().stream().anyMatch(existing -> existing.toLowerCase(Locale.ROOT).equals(lower));
     }
 
     /** Admits raw SQS Lambda Event Source Mapping record fields (body + flat string attributes). */

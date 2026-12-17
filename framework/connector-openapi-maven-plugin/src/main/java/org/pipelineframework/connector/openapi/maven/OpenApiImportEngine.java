@@ -109,9 +109,7 @@ final class OpenApiImportEngine {
             operations, List.of(), inboundEvents);
         String provenance = provenance(importId, loaded.closure(), contract, pins, opSelections, inboundPins, eventSelections);
         List<ConnectorImportResource> resources = new ArrayList<>();
-        if (!pins.isEmpty() || inboundPins.isEmpty()) {
-            resources.add(new ConnectorImportResource(PIN_PATH, new HttpOperationCatalog(pins).json()));
-        }
+        resources.add(new ConnectorImportResource(PIN_PATH, new HttpOperationCatalog(pins).json()));
         if (!inboundPins.isEmpty()) {
             resources.add(new ConnectorImportResource(INBOUND_PIN_PATH, new HttpInboundEventCatalog(inboundPins).json()));
         }
