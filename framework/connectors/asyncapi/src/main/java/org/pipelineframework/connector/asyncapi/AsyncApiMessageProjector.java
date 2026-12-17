@@ -66,20 +66,40 @@ final class AsyncApiMessageProjector {
             }
         }
 
-        // 3. Inject reply callback correlation/address if selected (Slice 1B hook ready).
+        // 3. Inject reply correlation token and optional reply address when a correlated reply callback is selected.
         Optional<AsyncApiReplyPin> reply = pin.selectReply(callbackContext);
         if (reply.isPresent()) {
             var replyPin = reply.orElseThrow();
             var ctx = callbackContext.orElseThrow();
-            String replyAddress = ctx.callbackUri().toASCIIString();
-            if (replyPin.payloadAddressPointer().isPresent()) {
-                payload = injectPayloadPointer(payload, replyPin.payloadAddressPointer().orElseThrow(), replyAddress);
-            } else if (replyPin.headerAddressPointer().isPresent()) {
-                String headerName = replyPin.headerAddressPointer().orElseThrow().substring(1);
+            String correlationToken = switch (replyPin.correlationCarrier()) {
+                case SIGNED_RESUME_TOKEN -> ctx.resumeToken().orElseThrow(() ->
+                    new IllegalArgumentException("AsyncAPI reply requires a framework-supplied signed resumeToken"));
+                case CORRELATION_ID -> ctx.correlationId().orElseThrow(() ->
+                    new IllegalArgumentException("AsyncAPI reply requires a framework-supplied correlationId"));
+            };
+            if (replyPin.payloadCorrelationPointer().isPresent()) {
+                payload = injectPayloadPointer(payload, replyPin.payloadCorrelationPointer().orElseThrow(), correlationToken);
+            } else if (replyPin.headerCorrelationName().isPresent()) {
+                String headerName = replyPin.headerCorrelationName().orElseThrow();
                 if (containsIgnoreCase(headers, headerName)) {
-                    throw new IllegalArgumentException("authored headers collide with reply address header: " + headerName);
+                    throw new IllegalArgumentException("authored headers collide with reply correlation header: " + headerName);
                 }
-                headers.put(headerName, replyAddress);
+                headers.put(headerName, correlationToken);
+            }
+            if (replyPin.payloadAddressPointer().isPresent() || replyPin.headerAddressName().isPresent()) {
+                String replyAddress = ctx.optionalCallbackUri().map(java.net.URI::toASCIIString)
+                    .or(ctx::replyAddress)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                        "AsyncAPI reply declares addressLocation but callback context supplied no reply address or URI"));
+                if (replyPin.payloadAddressPointer().isPresent()) {
+                    payload = injectPayloadPointer(payload, replyPin.payloadAddressPointer().orElseThrow(), replyAddress);
+                } else if (replyPin.headerAddressName().isPresent()) {
+                    String headerName = replyPin.headerAddressName().orElseThrow();
+                    if (containsIgnoreCase(headers, headerName)) {
+                        throw new IllegalArgumentException("authored headers collide with reply address header: " + headerName);
+                    }
+                    headers.put(headerName, replyAddress);
+                }
             }
         }
 
@@ -116,12 +136,12 @@ final class AsyncApiMessageProjector {
             Optional<String> ceSubject = ce.subjectPath().map(pointer -> extractScalarAtPointer(validatedPayload, pointer));
 
             if (ce.mode() == AsyncApiCloudEventsPin.Mode.BINARY) {
-                headers.put("ce-specversion", specVersion);
-                headers.put("ce-id", ceId);
-                headers.put("ce-type", ceType);
-                headers.put("ce-source", ceSource);
-                headers.put("ce-time", ceTime);
-                ceSubject.ifPresent(subject -> headers.put("ce-subject", subject));
+                putFramingHeader(headers, "ce-specversion", specVersion);
+                putFramingHeader(headers, "ce-id", ceId);
+                putFramingHeader(headers, "ce-type", ceType);
+                putFramingHeader(headers, "ce-source", ceSource);
+                putFramingHeader(headers, "ce-time", ceTime);
+                ceSubject.ifPresent(subject -> putFramingHeader(headers, "ce-subject", subject));
                 payloadBytes = AsyncApiPinnedJson.canonicalize(validatedPayload).getBytes(StandardCharsets.UTF_8);
             } else {
                 ObjectNode envelope = JsonNodeFactory.instance.objectNode();
@@ -204,6 +224,13 @@ final class AsyncApiMessageProjector {
             current = current.get(field);
         }
         return Optional.of(current);
+    }
+
+    private static void putFramingHeader(Map<String, String> headers, String headerName, String value) {
+        if (containsIgnoreCase(headers, headerName)) {
+            throw new IllegalArgumentException("CloudEvents framing header collides with existing header: " + headerName);
+        }
+        headers.put(headerName, value);
     }
 
     private static boolean containsIgnoreCase(Map<String, String> headers, String target) {

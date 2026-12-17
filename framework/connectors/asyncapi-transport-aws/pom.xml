@@ -8,6 +8,7 @@
     <description>Lean AWS EventBridge, SQS, and SNS transport provider for AsyncAPI Connector using AWS SDK v2 UrlConnectionHttpClient.</description>
     <dependencies>
         <dependency><groupId>org.pipelineframework</groupId><artifactId>asyncapi-contract</artifactId><version>${project.version}</version></dependency>
+        <dependency><groupId>org.pipelineframework</groupId><artifactId>asyncapi-connector</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>jakarta.cdi</groupId><artifactId>jakarta.cdi-api</artifactId><version>${jakarta.cdi.version}</version></dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>

@@ -27,13 +27,20 @@ class ProviderCallbackResourceTest {
         }
     }
 
-    private final ProviderCallbackResource resource = new ProviderCallbackResource();
+    private final AwaitCoordinator coordinator = mock(AwaitCoordinator.class);
+    private final PipelineExecutionService executions = mock(PipelineExecutionService.class);
+    @SuppressWarnings("unchecked")
+    private final Instance<ProviderCallbackAuthenticator> authenticators = mock(Instance.class);
+    private final ProviderCallbackResource resource;
     private final HttpHeaders headers = mock(HttpHeaders.class);
 
+    @SuppressWarnings("unchecked")
     ProviderCallbackResourceTest() {
-        resource.coordinator = mock(AwaitCoordinator.class);
-        resource.executions = mock(PipelineExecutionService.class);
-        resource.authenticators = mock(Instance.class);
+        var admission = new ProviderCallbackAdmissionSupport(coordinator, executions, authenticators);
+        var httpHandler = new HttpProviderCallbackIngressHandler(admission);
+        Instance<ProviderCallbackIngressHandler> handlers = mock(Instance.class);
+        when(handlers.stream()).thenAnswer(ignored -> java.util.stream.Stream.of(httpHandler));
+        this.resource = new ProviderCallbackResource(coordinator, handlers);
         when(headers.getMediaType()).thenReturn(MediaType.APPLICATION_JSON_TYPE);
         when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
     }
@@ -49,27 +56,27 @@ class ProviderCallbackResourceTest {
         oversized.add("Signature", "x".repeat(8193));
         when(headers.getRequestHeaders()).thenReturn(oversized);
         assertEquals(400, request("token", "{}").getStatus());
-        verifyNoInteractions(resource.coordinator, resource.executions, resource.authenticators);
+        verifyNoInteractions(coordinator, executions, authenticators);
     }
 
     @Test
     void rejectsUnknownTokenWithoutDisclosingFailure() {
-        when(resource.coordinator.resolveCallback(anyString(), anyLong()))
+        when(coordinator.resolveCallback(anyString(), anyLong()))
             .thenReturn(Uni.createFrom().failure(new AwaitResumeTokenRejectedException("secret diagnostic")));
         var response = request("token", "{}");
         assertEquals(400, response.getStatus());
         assertFalse(response.hasEntity());
-        verifyNoInteractions(resource.executions, resource.authenticators);
+        verifyNoInteractions(executions, authenticators);
     }
 
     @Test
     void allowsProviderRetryWhenDurableLookupFails() {
-        when(resource.coordinator.resolveCallback(anyString(), anyLong()))
+        when(coordinator.resolveCallback(anyString(), anyLong()))
             .thenReturn(Uni.createFrom().failure(new IllegalStateException("internal diagnostic")));
         var response = request("token", "{}");
         assertEquals(503, response.getStatus());
         assertFalse(response.hasEntity());
-        verifyNoInteractions(resource.executions, resource.authenticators);
+        verifyNoInteractions(executions, authenticators);
     }
 
     @Test
@@ -104,11 +111,11 @@ class ProviderCallbackResourceTest {
         when(descriptor.callback()).thenReturn(Optional.of(new ConnectorCallbackSelection(ConnectorBindingName.of("jobs"),
             new ConnectorOperationIdentity(ConnectorProviderId.of("http.client"), "job.start", ConnectorOperationKind.COMMAND, 1),
             1, callback.descriptor(), "app.Endpoint", Authenticator.class.getName())));
-        when(resource.coordinator.resolveCallback(anyString(), anyLong())).thenReturn(Uni.createFrom().item(record));
-        when(resource.coordinator.callbackDescriptor(record)).thenReturn(descriptor);
+        when(coordinator.resolveCallback(anyString(), anyLong())).thenReturn(Uni.createFrom().item(record));
+        when(coordinator.callbackDescriptor(record)).thenReturn(descriptor);
         Instance<Authenticator> selected = mock(Instance.class);
         Authenticator authenticator = mock(Authenticator.class);
-        when(resource.authenticators.select(Authenticator.class)).thenReturn(selected);
+        when(authenticators.select(Authenticator.class)).thenReturn(selected);
         when(selected.get()).thenReturn(authenticator);
         var provider = new ConnectorProviderArtifactDescriptor(new ConnectorProviderDescriptor(
             ConnectorProviderId.of("http.client"), new ConnectorProviderVersion(1, 0), Optional.empty()),
@@ -135,23 +142,23 @@ class ProviderCallbackResourceTest {
             Thread.currentThread().setContextClassLoader(loader);
             assertEquals(List.of(operation), HttpOperationCatalog.load(loader).operations());
             assertEquals(bindings.bindings(), HttpOperationBindingCatalog.load(loader).bindings());
-            when(resource.coordinator.resolveCallback(anyString(), anyLong()))
+            when(coordinator.resolveCallback(anyString(), anyLong()))
                 .thenReturn(Uni.createFrom().item(record).emitOn(ioExecutor));
             when(authenticator.authenticate(any())).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
             assertEquals(400, request("token", "not json").getStatus());
-            verifyNoInteractions(resource.executions);
+            verifyNoInteractions(executions);
             when(authenticator.authenticate(any())).thenReturn(CompletableFuture.failedFuture(
                 new IllegalStateException("authentication service unavailable")));
             assertEquals(503, request("token", "{}").getStatus());
-            verifyNoInteractions(resource.executions);
+            verifyNoInteractions(executions);
             when(authenticator.authenticate(any())).thenAnswer(invocation -> {
                 authenticationThread.set(Thread.currentThread().getName());
                 return CompletableFuture.supplyAsync(() -> Optional.of(new ProviderCallbackActor("verified-provider")), ioExecutor);
             });
             assertEquals(400, request("token", "{}").getStatus());
             assertEquals(400, request("token", "{\"status\":\"done\"} {}").getStatus());
-            verifyNoInteractions(resource.executions);
-            when(resource.executions.completeAwaitInteraction(any())).thenAnswer(invocation -> {
+            verifyNoInteractions(executions);
+            when(executions.completeAwaitInteraction(any())).thenAnswer(invocation -> {
                 completionCommand.set(invocation.getArgument(0));
                 completionThread.set(Thread.currentThread().getName());
                 return Uni.createFrom().item(new AwaitCompletionResult(record, false));
@@ -166,7 +173,7 @@ class ProviderCallbackResourceTest {
             assertEquals("verified-provider", completionCommand.get().actor());
             assertEquals("token", completionCommand.get().resumeToken());
             doReturn(Uni.createFrom().item(new AwaitCompletionResult(record, true)))
-                .when(resource.executions).completeAwaitInteraction(any());
+                .when(executions).completeAwaitInteraction(any());
             java.nio.file.Files.delete(metadata.resolve("http-operations.json"));
             java.nio.file.Files.delete(metadata.resolve("http-operation-bindings.json"));
             java.nio.file.Files.delete(metadata.resolve("connector-providers.json"));
@@ -179,10 +186,10 @@ class ProviderCallbackResourceTest {
                 Thread.currentThread().setContextClassLoader(loader);
             }
             doReturn(Uni.createFrom().failure(new AwaitInteractionTerminalException("terminal")))
-                .when(resource.executions).completeAwaitInteraction(any());
+                .when(executions).completeAwaitInteraction(any());
             assertEquals(400, request("token", "{\"status\":\"done\"}").getStatus());
             doReturn(Uni.createFrom().failure(new IllegalStateException("completion store unavailable")))
-                .when(resource.executions).completeAwaitInteraction(any());
+                .when(executions).completeAwaitInteraction(any());
             assertEquals(503, request("token", "{\"status\":\"done\"}").getStatus());
             doThrow(new IllegalStateException("authenticator resolution unavailable")).when(selected).get();
             assertEquals(503, request("token", "{\"status\":\"done\"}").getStatus());

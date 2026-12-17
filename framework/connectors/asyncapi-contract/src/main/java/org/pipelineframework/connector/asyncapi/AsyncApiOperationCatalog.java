@@ -46,6 +46,12 @@ public record AsyncApiOperationCatalog(List<AsyncApiOperationPin> operations) {
         return operations.stream().filter(pin -> pin.identity().equals(identity)).findFirst();
     }
 
+    public Optional<AsyncApiOperationPin> find(String operation, int majorVersion) {
+        return operations.stream()
+            .filter(pin -> pin.operation().equals(operation) && pin.majorVersion() == majorVersion)
+            .findFirst();
+    }
+
     public String json() {
         ObjectNode root = JsonNodeFactory.instance.objectNode();
         root.put("schemaVersion", SCHEMA_VERSION);
