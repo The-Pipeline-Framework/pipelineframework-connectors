@@ -66,20 +66,40 @@ final class AsyncApiMessageProjector {
             }
         }
 
-        // 3. Inject reply callback correlation/address if selected (Slice 1B hook ready).
+        // 3. Inject reply correlation token and optional reply address when a correlated reply callback is selected.
         Optional<AsyncApiReplyPin> reply = pin.selectReply(callbackContext);
         if (reply.isPresent()) {
             var replyPin = reply.orElseThrow();
             var ctx = callbackContext.orElseThrow();
-            String replyAddress = ctx.callbackUri().toASCIIString();
-            if (replyPin.payloadAddressPointer().isPresent()) {
-                payload = injectPayloadPointer(payload, replyPin.payloadAddressPointer().orElseThrow(), replyAddress);
-            } else if (replyPin.headerAddressPointer().isPresent()) {
-                String headerName = replyPin.headerAddressPointer().orElseThrow().substring(1);
+            String correlationToken = switch (replyPin.correlationCarrier()) {
+                case SIGNED_RESUME_TOKEN -> ctx.resumeToken().orElseThrow(() ->
+                    new IllegalArgumentException("AsyncAPI reply requires a framework-supplied signed resumeToken"));
+                case CORRELATION_ID -> ctx.correlationId().orElseThrow(() ->
+                    new IllegalArgumentException("AsyncAPI reply requires a framework-supplied correlationId"));
+            };
+            if (replyPin.payloadCorrelationPointer().isPresent()) {
+                payload = injectPayloadPointer(payload, replyPin.payloadCorrelationPointer().orElseThrow(), correlationToken);
+            } else if (replyPin.headerCorrelationPointer().isPresent()) {
+                String headerName = replyPin.headerCorrelationPointer().orElseThrow().substring(1);
                 if (containsIgnoreCase(headers, headerName)) {
-                    throw new IllegalArgumentException("authored headers collide with reply address header: " + headerName);
+                    throw new IllegalArgumentException("authored headers collide with reply correlation header: " + headerName);
                 }
-                headers.put(headerName, replyAddress);
+                headers.put(headerName, correlationToken);
+            }
+            if (replyPin.payloadAddressPointer().isPresent() || replyPin.headerAddressPointer().isPresent()) {
+                String replyAddress = ctx.optionalCallbackUri().map(java.net.URI::toASCIIString)
+                    .or(ctx::replyAddress)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                        "AsyncAPI reply declares addressLocation but callback context supplied no reply address or URI"));
+                if (replyPin.payloadAddressPointer().isPresent()) {
+                    payload = injectPayloadPointer(payload, replyPin.payloadAddressPointer().orElseThrow(), replyAddress);
+                } else if (replyPin.headerAddressPointer().isPresent()) {
+                    String headerName = replyPin.headerAddressPointer().orElseThrow().substring(1);
+                    if (containsIgnoreCase(headers, headerName)) {
+                        throw new IllegalArgumentException("authored headers collide with reply address header: " + headerName);
+                    }
+                    headers.put(headerName, replyAddress);
+                }
             }
         }
 
