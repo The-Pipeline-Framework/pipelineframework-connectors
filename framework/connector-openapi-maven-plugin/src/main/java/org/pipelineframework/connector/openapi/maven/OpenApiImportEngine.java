@@ -30,6 +30,7 @@ import org.pipelineframework.connector.CommandMachineConfirmation;
 import org.pipelineframework.connector.ConnectorConfigFieldDescriptor;
 import org.pipelineframework.connector.ConnectorConfigSchemaDescriptor;
 import org.pipelineframework.connector.ConnectorConfigValueType;
+import org.pipelineframework.connector.ConnectorInboundEventDescriptor;
 import org.pipelineframework.connector.ConnectorOperationDescriptor;
 import org.pipelineframework.connector.ConnectorOperationKind;
 import org.pipelineframework.connector.ConnectorOperationTypeContract;
@@ -40,6 +41,8 @@ import org.pipelineframework.connector.ConnectorProviderVersion;
 import org.pipelineframework.connector.QueryCapabilities;
 import org.pipelineframework.connector.QueryOperationCardinality;
 import org.pipelineframework.connector.http.HttpAuthorizationTarget;
+import org.pipelineframework.connector.http.HttpInboundEventCatalog;
+import org.pipelineframework.connector.http.HttpInboundEventPin;
 import org.pipelineframework.connector.http.HttpOperationCatalog;
 import org.pipelineframework.connector.http.HttpOperationPin;
 import org.pipelineframework.connector.http.HttpParameterLocation;
@@ -58,6 +61,7 @@ import org.pipelineframework.connector.importer.ConnectorImportResource;
 /** Converts explicit OpenAPI import choices into ordinary pinned HTTP capabilities. */
 final class OpenApiImportEngine {
     static final String PIN_PATH = "META-INF/pipeline/http-operations.json";
+    static final String INBOUND_PIN_PATH = HttpInboundEventCatalog.RESOURCE_PATH;
     static final String PROVENANCE_PATH = "META-INF/pipeline/connector-operation-provenance.json";
     private static final ConnectorProviderId PROVIDER_ID = ConnectorProviderId.of("http.client");
     private static final ObjectMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
@@ -74,17 +78,26 @@ final class OpenApiImportEngine {
         OpenApiImportConfiguration configuration = loaded.configuration();
         require(configuration.schemaVersion == 1, "OpenAPI import schemaVersion must be 1");
         String importId = text(configuration.importId, "OpenAPI import ID");
-        require(configuration.operations != null && !configuration.operations.isEmpty(),
-            "OpenAPI import must select at least one operation");
+        List<OpenApiImportConfiguration.OperationSelection> opSelections =
+            Optional.ofNullable(configuration.operations).orElse(List.of());
+        List<OpenApiImportConfiguration.InboundEventSelection> eventSelections =
+            Optional.ofNullable(configuration.inboundEvents).orElse(List.of());
+        require(!opSelections.isEmpty() || !eventSelections.isEmpty(),
+            "OpenAPI import must select at least one operation or inboundEvent");
         if (configuration.source.closureSha256 != null && !configuration.source.closureSha256.isBlank()) {
             require(loaded.closure().digest().equalsIgnoreCase(configuration.source.closureSha256),
                 "OpenAPI closure digest does not match source.closureSha256");
         }
         OpenAPI contract = parse(loaded.closure());
-        List<HttpOperationPin> pins = configuration.operations.stream()
+        List<HttpOperationPin> pins = opSelections.stream()
             .map(selection -> operation(importId, contract, loaded.closure(), selection))
             .sorted(Comparator.comparing(HttpOperationPin::identity)).toList();
+        List<HttpInboundEventPin> inboundPins = eventSelections.stream()
+            .map(selection -> inboundEvent(contract, loaded.closure(), selection))
+            .sorted(Comparator.comparing(HttpInboundEventPin::identity)).toList();
         List<ConnectorOperationDescriptor> operations = pins.stream().map(OpenApiImportEngine::descriptor).toList();
+        List<ConnectorInboundEventDescriptor> inboundEvents = inboundPins.stream()
+            .map(HttpInboundEventPin::descriptor).toList();
         var providerSchema = new ConnectorConfigSchemaDescriptor("http.client.provider", 1,
             List.of(
                 new ConnectorConfigFieldDescriptor("connection", ConnectorConfigValueType.CONNECTION_REF, true),
@@ -92,11 +105,18 @@ final class OpenApiImportEngine {
                 new ConnectorConfigFieldDescriptor("maxResponseBytes", ConnectorConfigValueType.INTEGER, false),
                 new ConnectorConfigFieldDescriptor("requestTimeout", ConnectorConfigValueType.DURATION, false)));
         var provider = new ConnectorProviderArtifactDescriptor(new ConnectorProviderDescriptor(
-            PROVIDER_ID, new ConnectorProviderVersion(1, 0), Optional.of(providerSchema)), operations, List.of());
-        String provenance = provenance(importId, loaded.closure(), contract, pins, configuration.operations);
-        return new ImportedArtifacts(provider, List.of(
-            new ConnectorImportResource(PIN_PATH, new HttpOperationCatalog(pins).json()),
-            new ConnectorImportResource(PROVENANCE_PATH, provenance)), discovery(contract, loaded.closure()));
+            PROVIDER_ID, new ConnectorProviderVersion(1, 0), Optional.of(providerSchema)),
+            operations, List.of(), inboundEvents);
+        String provenance = provenance(importId, loaded.closure(), contract, pins, opSelections, inboundPins, eventSelections);
+        List<ConnectorImportResource> resources = new ArrayList<>();
+        if (!pins.isEmpty() || inboundPins.isEmpty()) {
+            resources.add(new ConnectorImportResource(PIN_PATH, new HttpOperationCatalog(pins).json()));
+        }
+        if (!inboundPins.isEmpty()) {
+            resources.add(new ConnectorImportResource(INBOUND_PIN_PATH, new HttpInboundEventCatalog(inboundPins).json()));
+        }
+        resources.add(new ConnectorImportResource(PROVENANCE_PATH, provenance));
+        return new ImportedArtifacts(provider, List.copyOf(resources), discovery(contract, loaded.closure()));
     }
 
     String discover(OpenApiContractClosure.Resolved closure) {
@@ -153,6 +173,77 @@ final class OpenApiImportEngine {
         return new HttpOperationPin(operation, kind, selection.version, input, output, method, path,
             request.parameters(), request.body(), responses, security, request.schema(), request.mappingKey(),
             idempotency, callbacks, closure.digest());
+    }
+
+    private static HttpInboundEventPin inboundEvent(
+        OpenAPI contract,
+        OpenApiContractClosure.Resolved closure,
+        OpenApiImportConfiguration.InboundEventSelection selection
+    ) {
+        require(selection != null && selection.source != null, "OpenAPI inboundEvent selection requires source guards");
+        String webhookName = text(selection.source.name, "source webhook name");
+        String method = text(selection.source.method, "source webhook method").toUpperCase(Locale.ROOT);
+        require("POST".equals(method), "OpenAPI inbound webhooks require POST");
+        PathItem item = Optional.ofNullable(contract.getWebhooks()).map(values -> values.get(webhookName))
+            .orElseThrow(() -> new IllegalArgumentException("selected OpenAPI webhook was not discovered: " + webhookName));
+        Operation operation = Optional.ofNullable(item.getPost()).orElseThrow(() ->
+            new IllegalArgumentException("selected OpenAPI webhook does not declare POST: " + webhookName));
+        if (selection.source.operationId != null && !selection.source.operationId.isBlank()) {
+            require(selection.source.operationId.trim().equals(operation.getOperationId()),
+                "selected webhook operationId does not match its source guard");
+        }
+        require("APPLICATION_BOUND".equals(selection.server),
+            "OpenAPI inboundEvents must select server: APPLICATION_BOUND");
+        String eventId = text(selection.event, "TPF inbound event identity");
+        require(selection.version > 0, "TPF inbound event version must be positive");
+        String inputType = text(selection.input, "TPF inbound event canonical input");
+        require(selection.request != null && operation.getRequestBody() != null,
+            "OpenAPI inbound webhook requires an explicit request selection and body schema");
+        String mediaType = text(selection.request.mediaType, "webhook request media type").toLowerCase(Locale.ROOT);
+        HttpWireSchema schema = new HttpWireSchema(HttpPinnedJson.canonicalize(schema(
+            media(operation.getRequestBody().getContent(), mediaType, "webhook request").getSchema(), "webhook request")));
+        String mappingKey = selection.request.representation == null || selection.request.representation.isBlank()
+            ? "http.event." + eventId + ".payload" : selection.request.representation.trim();
+        require(selection.acknowledgement != null, "webhook acknowledgement selection is required");
+        String status = text(selection.acknowledgement.status, "webhook acknowledgement status");
+        require(status.matches("2[0-9]{2}") && operation.getResponses() != null
+            && operation.getResponses().containsKey(status),
+            "webhook acknowledgement must select an advertised exact 2xx status");
+        HttpSecurityConstraint security = security(contract, operation, selection.security);
+
+        Optional<String> idemHeader = Optional.empty();
+        Optional<String> idemPointer = Optional.empty();
+        if (selection.idempotencyKey != null) {
+            String loc = text(selection.idempotencyKey.location, "webhook idempotencyKey location").toUpperCase(Locale.ROOT);
+            String target = text(selection.idempotencyKey.target, "webhook idempotencyKey target");
+            switch (loc) {
+                case "HEADER" -> idemHeader = Optional.of(target);
+                case "PAYLOAD_POINTER" -> idemPointer = Optional.of(target);
+                default -> throw new IllegalArgumentException(
+                    "unsupported OpenAPI webhook idempotencyKey location: " + loc);
+            }
+        }
+
+        ObjectNode sourceDigest = JSON.createObjectNode();
+        sourceDigest.put("webhook", webhookName);
+        sourceDigest.put("method", method);
+        sourceDigest.put("closure", closure.digest());
+        sourceDigest.set("operation", swaggerToJsonNode(operation));
+
+        return new HttpInboundEventPin(
+            eventId,
+            selection.version,
+            inputType,
+            webhookName,
+            method,
+            mediaType,
+            schema,
+            mappingKey,
+            security,
+            idemHeader,
+            idemPointer,
+            Integer.parseInt(status),
+            HttpPinnedJson.sha256(HttpPinnedJson.canonicalize(sourceDigest)));
     }
 
     private static List<org.pipelineframework.connector.http.HttpCallbackPin> callbacks(
@@ -453,7 +544,9 @@ final class OpenApiImportEngine {
         OpenApiContractClosure.Resolved closure,
         OpenAPI contract,
         List<HttpOperationPin> pins,
-        List<OpenApiImportConfiguration.OperationSelection> selections
+        List<OpenApiImportConfiguration.OperationSelection> selections,
+        List<HttpInboundEventPin> inboundPins,
+        List<OpenApiImportConfiguration.InboundEventSelection> inboundSelections
     ) {
         ObjectNode root = JSON.createObjectNode();
         root.put("schemaVersion", 1);
@@ -533,6 +626,30 @@ final class OpenApiImportEngine {
                 });
             }
         });
+        if (!inboundPins.isEmpty()) {
+            Map<String, OpenApiImportConfiguration.InboundEventSelection> byEvent = new LinkedHashMap<>();
+            inboundSelections.forEach(sel -> byEvent.put(sel.event.trim() + "@" + sel.version, sel));
+            ArrayNode events = imported.putArray("inboundEvents");
+            inboundPins.forEach(pin -> {
+                var sel = byEvent.get(pin.identity());
+                ObjectNode ev = events.addObject();
+                ev.put("event", pin.event());
+                ev.put("majorVersion", pin.majorVersion());
+                ev.put("webhookName", pin.webhookName());
+                if (sel != null && sel.source != null && sel.source.operationId != null) {
+                    ev.put("sourceOperationId", sel.source.operationId);
+                }
+                ev.put("method", pin.method());
+                ev.put("mediaType", pin.mediaType());
+                ev.put("canonicalInput", pin.inputType());
+                ev.put("wireInputFingerprint", pin.payloadSchema().sha256());
+                ev.put("payloadMappingKey", pin.payloadMappingKey());
+                ev.put("acknowledgementStatus", pin.acknowledgementStatus());
+                ev.put("securityConstraintFingerprint", HttpPinnedJson.sha256(
+                    HttpPinnedJson.canonicalize(pin.security().toJson())));
+                ev.put("httpInboundEventPinFingerprint", pin.eventFingerprint());
+            });
+        }
         return HttpPinnedJson.canonicalize(root) + "\n";
     }
 

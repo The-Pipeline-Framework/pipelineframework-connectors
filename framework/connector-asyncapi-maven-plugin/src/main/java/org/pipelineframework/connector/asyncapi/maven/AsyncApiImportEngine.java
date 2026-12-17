@@ -15,6 +15,7 @@ import org.pipelineframework.connector.CommandMachineConfirmation;
 import org.pipelineframework.connector.ConnectorConfigFieldDescriptor;
 import org.pipelineframework.connector.ConnectorConfigSchemaDescriptor;
 import org.pipelineframework.connector.ConnectorConfigValueType;
+import org.pipelineframework.connector.ConnectorInboundEventDescriptor;
 import org.pipelineframework.connector.ConnectorOperationDescriptor;
 import org.pipelineframework.connector.ConnectorOperationKind;
 import org.pipelineframework.connector.ConnectorOperationTypeContract;
@@ -26,6 +27,8 @@ import org.pipelineframework.connector.asyncapi.AsyncApiAckPin;
 import org.pipelineframework.connector.asyncapi.AsyncApiChannelBindingPin;
 import org.pipelineframework.connector.asyncapi.AsyncApiCloudEventsPin;
 import org.pipelineframework.connector.asyncapi.AsyncApiIdempotencyKeyPin;
+import org.pipelineframework.connector.asyncapi.AsyncApiInboundEventCatalog;
+import org.pipelineframework.connector.asyncapi.AsyncApiInboundEventPin;
 import org.pipelineframework.connector.asyncapi.AsyncApiOperationCatalog;
 import org.pipelineframework.connector.asyncapi.AsyncApiOperationPin;
 import org.pipelineframework.connector.asyncapi.AsyncApiPinnedJson;
@@ -44,6 +47,7 @@ import tools.jackson.databind.node.ObjectNode;
 /** Converts explicit AsyncAPI 3.0.0 import selections into release-pinned AsyncAPI Connector capabilities. */
 final class AsyncApiImportEngine {
     static final String PIN_PATH = AsyncApiOperationCatalog.RESOURCE_PATH;
+    static final String INBOUND_PIN_PATH = AsyncApiInboundEventCatalog.RESOURCE_PATH;
     static final String PROVENANCE_PATH = ConnectorImportWriter.PROVENANCE_RESOURCE_PATH;
     private static final ConnectorProviderId PROVIDER_ID = ConnectorProviderId.of("asyncapi.client");
     private static final ObjectMapper JSON = JsonMapper.builder().build();
@@ -52,30 +56,45 @@ final class AsyncApiImportEngine {
         AsyncApiImportConfiguration configuration = loaded.configuration();
         require(configuration.schemaVersion == 1, "AsyncAPI import schemaVersion must be 1");
         String importId = text(configuration.importId, "AsyncAPI import ID");
-        require(configuration.operations != null && !configuration.operations.isEmpty(),
-            "AsyncAPI import must select at least one operation");
+        List<AsyncApiImportConfiguration.OperationSelection> opSelections =
+            Optional.ofNullable(configuration.operations).orElse(List.of());
+        List<AsyncApiImportConfiguration.InboundEventSelection> eventSelections =
+            Optional.ofNullable(configuration.inboundEvents).orElse(List.of());
+        require(!opSelections.isEmpty() || !eventSelections.isEmpty(),
+            "AsyncAPI import must select at least one operation or inboundEvent");
         if (configuration.source != null && configuration.source.closureSha256 != null
             && !configuration.source.closureSha256.isBlank()) {
             require(loaded.closure().digest().equalsIgnoreCase(configuration.source.closureSha256.trim()),
                 "AsyncAPI closure digest does not match source.closureSha256");
         }
-        List<AsyncApiOperationPin> pins = configuration.operations.stream()
+        List<AsyncApiOperationPin> pins = opSelections.stream()
             .map(selection -> operation(loaded.closure(), selection))
             .sorted(Comparator.comparing(AsyncApiOperationPin::identity))
             .toList();
+        List<AsyncApiInboundEventPin> inboundPins = eventSelections.stream()
+            .map(selection -> inboundEvent(loaded.closure(), selection))
+            .sorted(Comparator.comparing(AsyncApiInboundEventPin::identity))
+            .toList();
         List<ConnectorOperationDescriptor> descriptors = pins.stream().map(AsyncApiImportEngine::descriptor).toList();
+        List<ConnectorInboundEventDescriptor> inboundDescriptors = inboundPins.stream()
+            .map(AsyncApiInboundEventPin::descriptor).toList();
         var providerSchema = new ConnectorConfigSchemaDescriptor("asyncapi.client.provider", 1, List.of(
             new ConnectorConfigFieldDescriptor("connection", ConnectorConfigValueType.CONNECTION_REF, true),
             new ConnectorConfigFieldDescriptor("maxMessageBytes", ConnectorConfigValueType.INTEGER, false),
             new ConnectorConfigFieldDescriptor("sendTimeout", ConnectorConfigValueType.DURATION, false)));
         var provider = new ConnectorProviderArtifactDescriptor(
             new ConnectorProviderDescriptor(PROVIDER_ID, new ConnectorProviderVersion(1, 0), Optional.of(providerSchema)),
-            descriptors, List.of());
-        String provenance = provenance(importId, loaded.closure(), pins, configuration.operations);
-        return new ImportedArtifacts(provider, List.of(
-            new ConnectorImportResource(PIN_PATH, new AsyncApiOperationCatalog(pins).json()),
-            new ConnectorImportResource(PROVENANCE_PATH, provenance)),
-            discovery(loaded.closure()));
+            descriptors, List.of(), inboundDescriptors);
+        String provenance = provenance(importId, loaded.closure(), pins, opSelections, inboundPins, eventSelections);
+        List<ConnectorImportResource> resources = new ArrayList<>();
+        if (!pins.isEmpty() || inboundPins.isEmpty()) {
+            resources.add(new ConnectorImportResource(PIN_PATH, new AsyncApiOperationCatalog(pins).json()));
+        }
+        if (!inboundPins.isEmpty()) {
+            resources.add(new ConnectorImportResource(INBOUND_PIN_PATH, new AsyncApiInboundEventCatalog(inboundPins).json()));
+        }
+        resources.add(new ConnectorImportResource(PROVENANCE_PATH, provenance));
+        return new ImportedArtifacts(provider, List.copyOf(resources), discovery(loaded.closure()));
     }
 
     String discover(AsyncApiContractClosure.Resolved closure) {
@@ -148,6 +167,71 @@ final class AsyncApiImportEngine {
         return new AsyncApiOperationPin(operationId, selection.version, inputType, outputType, sourceChannelKey,
             sourceMessageKey, contentType, binding, cloudEvents, payloadSchema, payloadMappingKey, headersSchema,
             headerSources, security, idempotency, ack, reply, closure.digest());
+    }
+
+    private static AsyncApiInboundEventPin inboundEvent(
+        AsyncApiContractClosure.Resolved closure,
+        AsyncApiImportConfiguration.InboundEventSelection selection
+    ) {
+        require(selection != null && selection.source != null, "AsyncAPI inboundEvent selection requires source");
+        String sourceOpKey = text(selection.source.operation, "AsyncAPI inbound source operation");
+        String sourceAction = text(selection.source.action, "AsyncAPI inbound source action").toLowerCase(Locale.ROOT);
+        require("receive".equals(sourceAction),
+            "AsyncAPI inboundEvents[] requires action: receive");
+        String sourceChannelKey = text(selection.source.channel, "AsyncAPI inbound source channel");
+        String sourceMessageKey = text(selection.source.message, "AsyncAPI inbound source message");
+
+        JsonNode operationsNode = closure.rootNode().path("operations");
+        require(operationsNode.isObject() && operationsNode.has(sourceOpKey),
+            "selected AsyncAPI receive operation was not discovered: " + sourceOpKey);
+        var opRef = closure.dereference(operationsNode.get(sourceOpKey), closure.root());
+        ObjectNode opNode = applyTraits(closure, requireObject(opRef.node(), "AsyncAPI operation " + sourceOpKey),
+            opRef.document());
+        String actualAction = opNode.path("action").asString("").trim().toLowerCase(Locale.ROOT);
+        require("receive".equals(actualAction),
+            "selected AsyncAPI operation '" + sourceOpKey + "' has action '" + actualAction + "', expected 'receive'");
+
+        ChannelRef channelRef = resolveChannel(closure, opNode.path("channel"), opRef.document(),
+            "inbound operation " + sourceOpKey);
+        require(sourceChannelKey.equals(channelRef.channelKey()),
+            "selected AsyncAPI inbound channel '" + sourceChannelKey + "' disagrees with operation channel '"
+                + channelRef.channelKey() + "'");
+
+        ObjectNode messageNode = selectMessage(closure, opNode, opRef.document(), channelRef, sourceMessageKey);
+        require("APPLICATION_BOUND".equals(selection.server),
+            "AsyncAPI inboundEvents must select server: APPLICATION_BOUND");
+        String eventId = text(selection.event, "TPF inbound event identity");
+        require(selection.version > 0, "TPF inbound event version must be positive");
+        String inputType = text(selection.input, "TPF inbound event input type");
+        String protocol = selection.protocol == null || selection.protocol.isBlank()
+            ? "http" : selection.protocol.trim();
+
+        AsyncApiSecurityConstraint security = security(closure, opNode, opRef.document(), selection.security);
+        require(selection.message != null, "AsyncAPI inboundEvent requires explicit message selection");
+        String defaultContentType = messageNode.path("contentType").asString(
+            closure.rootNode().path("defaultContentType").asString("application/json"));
+        String contentType = selection.message.contentType == null || selection.message.contentType.isBlank()
+            ? defaultContentType : selection.message.contentType;
+        String mappingKey = selection.message.representation == null || selection.message.representation.isBlank()
+            ? "asyncapi.event." + eventId + ".payload" : selection.message.representation.trim();
+        AsyncApiCloudEventsPin.Mode ceMode = selection.message.cloudEventsMode == null
+            || selection.message.cloudEventsMode.isBlank()
+            ? AsyncApiCloudEventsPin.Mode.NONE
+            : AsyncApiCloudEventsPin.Mode.valueOf(selection.message.cloudEventsMode.trim().toUpperCase(Locale.ROOT));
+        AsyncApiWireSchema payloadSchema = extractJsonSchema(closure, messageNode.path("payload"),
+            channelRef.document(), "inbound message '" + sourceMessageKey + "' payload");
+        Optional<AsyncApiIdempotencyKeyPin> idempotency = idempotency(selection.idempotencyKey);
+
+        int ackStatus = 202;
+        if (selection.acknowledgement != null && selection.acknowledgement.status != null
+            && !selection.acknowledgement.status.isBlank()) {
+            String status = selection.acknowledgement.status.trim();
+            require(status.matches("2[0-9]{2}"), "inbound event acknowledgement status must be an exact 2xx status");
+            ackStatus = Integer.parseInt(status);
+        }
+
+        return new AsyncApiInboundEventPin(eventId, selection.version, inputType, sourceChannelKey, sourceMessageKey,
+            protocol, contentType, ceMode, payloadSchema, mappingKey, security, idempotency, ackStatus, closure.digest());
     }
 
     private static Optional<AsyncApiReplyPin> reply(
@@ -602,7 +686,9 @@ final class AsyncApiImportEngine {
         String importId,
         AsyncApiContractClosure.Resolved closure,
         List<AsyncApiOperationPin> pins,
-        List<AsyncApiImportConfiguration.OperationSelection> selections
+        List<AsyncApiImportConfiguration.OperationSelection> selections,
+        List<AsyncApiInboundEventPin> inboundPins,
+        List<AsyncApiImportConfiguration.InboundEventSelection> inboundSelections
     ) {
         ObjectNode root = JSON.createObjectNode();
         root.put("schemaVersion", 1);
@@ -668,6 +754,30 @@ final class AsyncApiImportEngine {
                     AsyncApiPinnedJson.canonicalize(reply.security().toJson())));
                 cb.put("sourceReplyFingerprint", reply.sourceFingerprint());
             });
+        }
+        if (!inboundPins.isEmpty()) {
+            Map<String, AsyncApiImportConfiguration.InboundEventSelection> inboundByIdentity = new LinkedHashMap<>();
+            inboundSelections.forEach(sel -> inboundByIdentity.put(sel.event.trim() + "@" + sel.version, sel));
+            ArrayNode events = imported.putArray("inboundEvents");
+            for (AsyncApiInboundEventPin pin : inboundPins) {
+                var sel = inboundByIdentity.get(pin.identity());
+                ObjectNode ev = events.addObject();
+                ev.put("event", pin.event());
+                ev.put("majorVersion", pin.majorVersion());
+                ev.put("sourceOperation", sel.source.operation);
+                ev.put("channel", pin.channel());
+                ev.put("message", pin.message());
+                ev.put("protocol", pin.protocol());
+                ev.put("contentType", pin.contentType());
+                ev.put("cloudEventsMode", pin.cloudEventsMode().name());
+                ev.put("canonicalInput", pin.inputType());
+                ev.put("wireInputFingerprint", pin.payloadSchema().sha256());
+                ev.put("payloadMappingKey", pin.payloadMappingKey());
+                ev.put("acknowledgementStatus", pin.acknowledgementStatus());
+                ev.put("securityConstraintFingerprint", AsyncApiPinnedJson.sha256(
+                    AsyncApiPinnedJson.canonicalize(pin.security().toJson())));
+                ev.put("asyncapiInboundEventPinFingerprint", pin.eventFingerprint());
+            }
         }
         return AsyncApiPinnedJson.canonicalize(root) + "\n";
     }
