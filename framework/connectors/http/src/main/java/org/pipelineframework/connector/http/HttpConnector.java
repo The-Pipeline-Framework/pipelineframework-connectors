@@ -420,14 +420,6 @@ public final class HttpConnector implements ConnectorProvider<HttpProviderConfig
                 .map(HttpInboundEventPin::payloadMappingKey)
                 .forEach(allowedMappings::add);
         }
-        referencedMappings.stream()
-            .filter(mappingKey -> bindings.find(mappingKey).isEmpty())
-            .sorted()
-            .findFirst()
-            .ifPresent(mappingKey -> {
-                throw new IllegalStateException(
-                    "immutable HTTP operation pin references missing compiler-resolved mapping: " + mappingKey);
-            });
         bindings.bindings().stream().map(HttpOperationRepresentationBinding::mappingKey)
             .filter(mappingKey -> !allowedMappings.contains(mappingKey)).findFirst().ifPresent(mappingKey -> {
                 throw new IllegalStateException(

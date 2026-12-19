@@ -151,10 +151,43 @@ public final class AuthenticatedStripeConnection implements ResolvedConnection {
 
     private static boolean isLoopbackHost(String host) {
         String normalized = host.toLowerCase(Locale.ROOT);
-        return "localhost".equals(normalized)
-            || "127.0.0.1".equals(normalized)
-            || "::1".equals(normalized)
-            || "[::1]".equals(normalized);
+        if ("localhost".equals(normalized) || "127.0.0.1".equals(normalized) || "::1".equals(normalized) || "[::1]".equals(normalized)) {
+            return true;
+        }
+        String unwrapped = normalized.startsWith("[") && normalized.endsWith("]")
+            ? normalized.substring(1, normalized.length() - 1)
+            : normalized;
+        if (isNumericIpLiteral(unwrapped)) {
+            try {
+                return java.net.InetAddress.getByName(unwrapped).isLoopbackAddress();
+            } catch (java.net.UnknownHostException ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNumericIpLiteral(String host) {
+        if (host.isEmpty()) {
+            return false;
+        }
+        boolean hasColon = host.indexOf(':') >= 0;
+        if (hasColon) {
+            for (int i = 0; i < host.length(); i++) {
+                char c = host.charAt(i);
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == ':' || c == '.')) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (!((c >= '0' && c <= '9') || c == '.')) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String sanitizeToken(String raw) {

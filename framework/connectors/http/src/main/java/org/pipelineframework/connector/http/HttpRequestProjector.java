@@ -195,16 +195,12 @@ final class HttpRequestProjector {
     }
 
     private static String pathValue(HttpParameterPin parameter, JsonNode value) {
-        String serialized = switch (parameter.style()) {
+        return switch (parameter.style()) {
             case SIMPLE -> pathSimple(value, parameter.explode(), ",");
             case LABEL -> "." + pathSimple(value, parameter.explode(), parameter.explode() ? "." : ",");
             case MATRIX -> matrix(parameter.name(), value, parameter.explode());
             default -> throw new IllegalArgumentException("unsupported path parameter style: " + parameter.style());
         };
-        if (".".equals(serialized) || "..".equals(serialized)) {
-            throw new IllegalArgumentException("HTTP path parameter cannot create a traversal segment");
-        }
-        return serialized;
     }
 
     private static String pathSimple(JsonNode value, boolean explode, String separator) {

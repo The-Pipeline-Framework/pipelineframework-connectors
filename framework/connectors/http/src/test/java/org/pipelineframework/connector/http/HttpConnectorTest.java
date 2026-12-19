@@ -349,7 +349,7 @@ class HttpConnectorTest {
     }
 
     @Test
-    void acceptsInboundEventMappingKeysAndRejectsMissingOutboundMappingsAtStartup() {
+    void acceptsInboundEventMappingKeysAndRejectsUnreferencedBindings() {
         HttpOperationPin pin = queryPin();
         var bindingsWithWebhook = new java.util.ArrayList<>(directBindings(pin).bindings());
         bindingsWithWebhook.add(new HttpOperationRepresentationBinding(
@@ -367,13 +367,14 @@ class HttpConnectorTest {
             getClass().getClassLoader());
         assertEquals(1, loaded.operations().size());
 
-        var missingResponseBinding = new HttpOperationBindingCatalog(List.of(
+        // An operation pin whose mapping is not materialized in the binding catalog (e.g., unused OpenAPI operation)
+        // must not fail connector startup; unreferenced bindings still fail closed.
+        var partialBindings = new HttpOperationBindingCatalog(List.of(
             new HttpOperationRepresentationBinding(pin.requestMappingKey(), HttpRepresentationMode.DIRECT,
                 Optional.empty(), Optional.empty(), DIRECT)));
-        IllegalStateException missing = assertThrows(IllegalStateException.class, () -> new HttpConnector(
-            new HttpOperationCatalog(List.of(pin)), missingResponseBinding, new HttpInboundEventCatalog(List.of()),
-            manifests(pin, pin.outputType()), getClass().getClassLoader()));
-        assertTrue(missing.getMessage().contains("missing compiler-resolved mapping"));
+        assertEquals(1, new HttpConnector(
+            new HttpOperationCatalog(List.of(pin)), partialBindings, new HttpInboundEventCatalog(List.of()),
+            manifests(pin, pin.outputType()), getClass().getClassLoader()).operations().size());
     }
 
     @Test

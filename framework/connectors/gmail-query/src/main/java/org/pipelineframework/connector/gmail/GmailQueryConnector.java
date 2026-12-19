@@ -277,8 +277,10 @@ public final class GmailQueryConnector implements ConnectorProvider<GmailProvide
         if (part == null || depth > MAX_MIME_PART_DEPTH) {
             return Optional.empty();
         }
-        boolean isAttachment = part.getFilename() != null && !part.getFilename().isBlank();
-        if (!isAttachment && part.getBody() != null && part.getBody().getData() != null
+        if (isAttachmentPart(part)) {
+            return Optional.empty();
+        }
+        if (part.getBody() != null && part.getBody().getData() != null
             && !part.getBody().getData().isBlank()) {
             if (preferredMimeType == null || preferredMimeType.equalsIgnoreCase(part.getMimeType())) {
                 return Optional.of(part.getBody().getData());
@@ -294,6 +296,25 @@ public final class GmailQueryConnector implements ConnectorProvider<GmailProvide
             }
         }
         return Optional.empty();
+    }
+
+    private static boolean isAttachmentPart(MessagePart part) {
+        if (part.getFilename() != null && !part.getFilename().isBlank()) {
+            return true;
+        }
+        List<MessagePartHeader> headers = part.getHeaders();
+        if (headers == null) {
+            return false;
+        }
+        for (MessagePartHeader header : headers) {
+            if (header != null && "Content-Disposition".equalsIgnoreCase(header.getName()) && header.getValue() != null) {
+                String disposition = header.getValue().trim().toLowerCase(java.util.Locale.ROOT);
+                if (disposition.startsWith("attachment")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String required(String value, String label) {
