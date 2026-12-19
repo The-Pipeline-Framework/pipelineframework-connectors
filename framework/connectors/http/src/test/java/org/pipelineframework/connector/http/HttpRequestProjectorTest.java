@@ -86,6 +86,38 @@ class HttpRequestProjectorTest {
     }
 
     @Test
+    void rejectsLabelExplodeTraversalSegmentsThatEscapeBasePath() {
+        HttpWireSchema input = new HttpWireSchema("""
+            {"type":"object","required":["labels"],"properties":{"labels":{"type":"array","items":{"type":"string"}}}}
+            """);
+        HttpOperationPin pin = pin("/{labels}/action", input, List.of(
+            parameter("labels", HttpParameterLocation.PATH, HttpParameterStyle.LABEL, true,
+                new HttpWireSchema("{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"))));
+
+        assertThrows(IllegalArgumentException.class, () -> HttpRequestProjector.project(pin,
+            HttpPinnedJson.parse("{\"labels\":[\"\",\"\"]}"), connection(), HttpAuthorizationMaterial.none(),
+            configuration(), Optional.empty()));
+    }
+
+    @Test
+    void escapesFormArrayItemCommasBeforeJoiningStructuralSeparators() {
+        HttpWireSchema input = new HttpWireSchema("""
+            {"type":"object","required":["tags"],"properties":{"tags":{"type":"array","items":{"type":"string"}}}}
+            """);
+        HttpOperationPin pin = pin("/search", input, List.of(
+            parameter("tags", HttpParameterLocation.QUERY, HttpParameterStyle.FORM, false,
+                new HttpWireSchema("{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"))));
+
+        var first = HttpRequestProjector.project(pin, HttpPinnedJson.parse("{\"tags\":[\"a,b\",\"c\"]}"),
+            connection(), HttpAuthorizationMaterial.none(), configuration(), Optional.empty());
+        var second = HttpRequestProjector.project(pin, HttpPinnedJson.parse("{\"tags\":[\"a\",\"b,c\"]}"),
+            connection(), HttpAuthorizationMaterial.none(), configuration(), Optional.empty());
+
+        assertEquals("tags=a%2Cb,c", first.uri().getRawQuery());
+        assertEquals("tags=a,b%2Cc", second.uri().getRawQuery());
+    }
+
+    @Test
     void nonServerUrisNeverShareAnHttpOrigin() {
         assertFalse(HttpRequestProjector.sameOrigin(
             URI.create("https://example.test"), URI.create("mailto:someone@example.test")));

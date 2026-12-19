@@ -118,7 +118,11 @@ public final class AuthenticatedStripeConnection implements ResolvedConnection {
             + ":" + sanitizeToken(endpointToken)
             + pathSuffix
             + ":" + sanitizeToken(connectionRef.value());
-        return candidate.length() > 128 ? candidate.substring(0, 128) : candidate;
+        if (candidate.length() <= 128) {
+            return candidate;
+        }
+        String digest = StripeValues.sha256Hex(candidate).substring(0, 32);
+        return candidate.substring(0, 95) + ":" + digest;
     }
 
     private static URI normalizeBaseUri(URI uri) {
@@ -128,6 +132,9 @@ public final class AuthenticatedStripeConnection implements ResolvedConnection {
         }
         if (uri.getHost() == null || uri.getHost().isBlank()) {
             throw new IllegalArgumentException("Stripe baseUri must include a host");
+        }
+        if ("http".equalsIgnoreCase(scheme) && !isLoopbackHost(uri.getHost())) {
+            throw new IllegalArgumentException("Stripe baseUri must use https for non-loopback hosts");
         }
         if (uri.getRawUserInfo() != null) {
             throw new IllegalArgumentException("Stripe baseUri must not contain embedded userinfo credentials");
@@ -140,6 +147,14 @@ public final class AuthenticatedStripeConnection implements ResolvedConnection {
             text = text.substring(0, text.length() - 1);
         }
         return URI.create(text);
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        String normalized = host.toLowerCase(Locale.ROOT);
+        return "localhost".equals(normalized)
+            || "127.0.0.1".equals(normalized)
+            || "::1".equals(normalized)
+            || "[::1]".equals(normalized);
     }
 
     private static String sanitizeToken(String raw) {

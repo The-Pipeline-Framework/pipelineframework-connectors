@@ -115,15 +115,37 @@ public final class HttpWireSchema {
         return Map.copyOf(result);
     }
 
+    private static final java.util.Set<String> SCHEMA_OBJECT_KEYWORDS = java.util.Set.of(
+        "additionalProperties", "items", "not", "if", "then", "else", "contains", "propertyNames");
+    private static final java.util.Set<String> SCHEMA_MAP_KEYWORDS = java.util.Set.of(
+        "properties", "patternProperties", "dependentSchemas", "$defs", "definitions");
+    private static final java.util.Set<String> SCHEMA_ARRAY_KEYWORDS = java.util.Set.of(
+        "allOf", "anyOf", "oneOf", "prefixItems");
+
     private static void collectPatterns(JsonNode node, Map<String, Pattern> target) {
-        if (node.isObject()) {
-            JsonNode pattern = node.path("pattern");
-            if (pattern.isString()) {
-                target.computeIfAbsent(pattern.textValue(), HttpWireSchema::compilePattern);
+        if (!node.isObject()) {
+            return;
+        }
+        JsonNode pattern = node.path("pattern");
+        if (pattern.isString()) {
+            target.computeIfAbsent(pattern.textValue(), HttpWireSchema::compilePattern);
+        }
+        for (String keyword : SCHEMA_OBJECT_KEYWORDS) {
+            if (node.has(keyword)) {
+                collectPatterns(node.get(keyword), target);
             }
-            node.values().forEach(child -> collectPatterns(child, target));
-        } else if (node.isArray()) {
-            node.values().forEach(child -> collectPatterns(child, target));
+        }
+        for (String keyword : SCHEMA_MAP_KEYWORDS) {
+            JsonNode mapNode = node.get(keyword);
+            if (mapNode != null && mapNode.isObject()) {
+                mapNode.values().forEach(child -> collectPatterns(child, target));
+            }
+        }
+        for (String keyword : SCHEMA_ARRAY_KEYWORDS) {
+            JsonNode arrayNode = node.get(keyword);
+            if (arrayNode != null && arrayNode.isArray()) {
+                arrayNode.values().forEach(child -> collectPatterns(child, target));
+            }
         }
     }
 

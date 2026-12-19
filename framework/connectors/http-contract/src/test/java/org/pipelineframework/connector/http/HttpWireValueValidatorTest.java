@@ -52,4 +52,26 @@ class HttpWireValueValidatorTest {
         assertThrows(IllegalArgumentException.class,
             () -> new HttpWireSchema("{\"type\":\"string\",\"pattern\":\"[\"}"));
     }
+
+    @Test
+    void enforcesObjectMinPropertiesMaxPropertiesWholeNumbersAndLiteralConstPatterns() {
+        HttpWireSchema boundedObject = new HttpWireSchema("""
+            {"type":"object","minProperties":1,"maxProperties":1,
+             "properties":{"a":{"type":"integer"},"b":{"type":"string"}}}
+            """);
+        assertThrows(IllegalArgumentException.class, () ->
+            HttpWireValueValidator.validate(HttpPinnedJson.parse("{}"), boundedObject));
+        assertThrows(IllegalArgumentException.class, () ->
+            HttpWireValueValidator.validate(HttpPinnedJson.parse("{\"a\":1,\"b\":\"x\"}"), boundedObject));
+        assertDoesNotThrow(() ->
+            HttpWireValueValidator.validate(HttpPinnedJson.parse("{\"a\":1.0}"), boundedObject));
+        assertDoesNotThrow(() ->
+            HttpWireValueValidator.validate(HttpPinnedJson.parse("{\"a\":1e0}"), boundedObject));
+        assertThrows(IllegalArgumentException.class, () ->
+            HttpWireValueValidator.validate(HttpPinnedJson.parse("{\"a\":1.5}"), boundedObject));
+
+        HttpWireSchema constPattern = new HttpWireSchema("{\"const\":{\"pattern\":\"[\"}}");
+        assertDoesNotThrow(() ->
+            HttpWireValueValidator.validate(HttpPinnedJson.parse("{\"pattern\":\"[\"}"), constPattern));
+    }
 }

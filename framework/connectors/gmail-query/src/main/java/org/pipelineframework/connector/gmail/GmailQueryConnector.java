@@ -12,11 +12,13 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import jakarta.enterprise.context.ApplicationScoped;
 
+import com.google.api.client.googleapis.json.GoogleJsonError;
 import com.google.api.client.googleapis.json.GoogleJsonResponseException;
 import com.google.api.services.gmail.Gmail;
 import com.google.api.services.gmail.GmailScopes;
 import com.google.api.services.gmail.model.ListMessagesResponse;
 import com.google.api.services.gmail.model.Message;
+import com.google.api.services.gmail.model.MessagePart;
 import com.google.api.services.gmail.model.MessagePartHeader;
 import org.pipelineframework.connector.BlockingQueryOperation;
 import org.pipelineframework.connector.ConnectionResolutionException;
@@ -39,6 +41,9 @@ public final class GmailQueryConnector implements ConnectorProvider<GmailProvide
     public static final ConnectorProviderId PROVIDER_ID = ConnectorProviderId.of("google.gmail");
     public static final String REQUIRED_OAUTH_SCOPE = GmailScopes.GMAIL_READONLY;
     private static final String GMAIL_USER = "me";
+    private static final int MAX_MIME_PART_DEPTH = 16;
+    private static final java.util.Set<String> QUOTA_FORBIDDEN_REASONS = java.util.Set.of(
+        "rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "quotaExceeded");
     private static final ConnectorConfigSchema<GmailProviderConfiguration> PROVIDER_SCHEMA =
         ConnectorConfigSchema.record(GmailProviderConfiguration.class, "google.gmail.provider", 1);
 
@@ -230,16 +235,16 @@ public final class GmailQueryConnector implements ConnectorProvider<GmailProvide
     }
 
     private static GmailMessage project(Message message) {
-        List<MessagePartHeader> sourceHeaders = message.getPayload() == null || message.getPayload().getHeaders() == null
+        MessagePart payload = message.getPayload();
+        List<MessagePartHeader> sourceHeaders = payload == null || payload.getHeaders() == null
             ? List.of()
-            : message.getPayload().getHeaders();
+            : payload.getHeaders();
         List<GmailMessageHeader> headers = sourceHeaders.stream()
             .map(header -> new GmailMessageHeader(
-                required(header.getName(), "header name"), required(header.getValue(), "header value")))
+                required(header.getName(), "header name"),
+                header.getValue() == null ? "" : header.getValue()))
             .toList();
-        Optional<String> bodyData = message.getPayload() == null || message.getPayload().getBody() == null
-            ? Optional.empty()
-            : Optional.ofNullable(message.getPayload().getBody().getData());
+        Optional<String> bodyData = extractBodyData(payload);
         return new GmailMessage(
             required(message.getId(), "message ID"),
             required(message.getThreadId(), "thread ID"),
@@ -248,6 +253,47 @@ public final class GmailQueryConnector implements ConnectorProvider<GmailProvide
             Optional.ofNullable(message.getInternalDate()),
             headers,
             bodyData);
+    }
+
+    private static Optional<String> extractBodyData(MessagePart payload) {
+        if (payload == null) {
+            return Optional.empty();
+        }
+        if (payload.getBody() != null && payload.getBody().getData() != null && !payload.getBody().getData().isBlank()) {
+            return Optional.of(payload.getBody().getData());
+        }
+        Optional<String> plainText = findPartBodyData(payload, "text/plain", 0);
+        if (plainText.isPresent()) {
+            return plainText;
+        }
+        Optional<String> htmlText = findPartBodyData(payload, "text/html", 0);
+        if (htmlText.isPresent()) {
+            return htmlText;
+        }
+        return findPartBodyData(payload, null, 0);
+    }
+
+    private static Optional<String> findPartBodyData(MessagePart part, String preferredMimeType, int depth) {
+        if (part == null || depth > MAX_MIME_PART_DEPTH) {
+            return Optional.empty();
+        }
+        boolean isAttachment = part.getFilename() != null && !part.getFilename().isBlank();
+        if (!isAttachment && part.getBody() != null && part.getBody().getData() != null
+            && !part.getBody().getData().isBlank()) {
+            if (preferredMimeType == null || preferredMimeType.equalsIgnoreCase(part.getMimeType())) {
+                return Optional.of(part.getBody().getData());
+            }
+        }
+        List<MessagePart> children = part.getParts();
+        if (children != null) {
+            for (MessagePart child : children) {
+                Optional<String> found = findPartBodyData(child, preferredMimeType, depth + 1);
+                if (found.isPresent()) {
+                    return found;
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     private static String required(String value, String label) {
@@ -264,6 +310,9 @@ public final class GmailQueryConnector implements ConnectorProvider<GmailProvide
         }
         if (cause instanceof GoogleJsonResponseException googleFailure) {
             int status = googleFailure.getStatusCode();
+            if (status == 403 && isQuotaForbidden(googleFailure)) {
+                return new QueryOutcome.TemporarilyUnavailable<>("gmail-temporarily-unavailable");
+            }
             if (status == 401 || status == 403) {
                 return new QueryOutcome.AuthenticationRequired<>("gmail-authentication-required");
             }
@@ -279,6 +328,16 @@ public final class GmailQueryConnector implements ConnectorProvider<GmailProvide
             return new QueryOutcome.TemporarilyUnavailable<>("gmail-temporarily-unavailable");
         }
         return new QueryOutcome.TerminalFailure<>("gmail-query-failed");
+    }
+
+    private static boolean isQuotaForbidden(GoogleJsonResponseException googleFailure) {
+        GoogleJsonError details = googleFailure.getDetails();
+        if (details == null || details.getErrors() == null) {
+            return false;
+        }
+        return details.getErrors().stream()
+            .map(GoogleJsonError.ErrorInfo::getReason)
+            .anyMatch(reason -> reason != null && QUOTA_FORBIDDEN_REASONS.contains(reason));
     }
 
     private static Throwable unwrap(Throwable failure) {

@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import org.pipelineframework.config.pipeline.PipelineJson;
 import org.pipelineframework.connector.CommandConfirmation;
 import org.pipelineframework.connector.CommandOutcome;
@@ -103,7 +104,7 @@ final class HttpResponseInterpreter {
         HttpRepresentationBindings representations,
         int maxBytes
     ) {
-        JsonNode wire = wire(response, maxBytes);
+        JsonNode wire = wire(responsePin, response, maxBytes);
         HttpWireValueValidator.validate(wire, responsePin.schema().orElseThrow());
         return representations.fromWire(responsePin.mappingKey().orElseThrow(), wire, outputType);
     }
@@ -113,18 +114,35 @@ final class HttpResponseInterpreter {
         HttpResponse<byte[]> response,
         int maxBytes
     ) {
-        responsePin.schema().ifPresent(schema -> HttpWireValueValidator.validate(wire(response, maxBytes), schema));
+        responsePin.schema().ifPresent(schema -> HttpWireValueValidator.validate(wire(responsePin, response, maxBytes), schema));
     }
 
-    private static JsonNode wire(HttpResponse<byte[]> response, int maxBytes) {
+    private static JsonNode wire(HttpResponsePin responsePin, HttpResponse<byte[]> response, int maxBytes) {
         byte[] body = Objects.requireNonNull(response.body(), "HTTP response body must not be null");
         if (body.length > maxBytes) throw new IllegalStateException("HTTP response exceeds configured size limit");
+        if (body.length == 0 && response.statusCode() == 204) {
+            return noContentWire(responsePin);
+        }
         try {
             JsonNode wire = PipelineJson.mapper().readTree(new String(body, StandardCharsets.UTF_8));
             if (wire == null) throw new IllegalStateException("HTTP response body is empty");
             return wire;
         } catch (tools.jackson.core.JacksonException failure) {
             throw new IllegalStateException("HTTP response is not valid JSON", failure);
+        }
+    }
+
+    private static JsonNode noContentWire(HttpResponsePin responsePin) {
+        JsonNode emptyObject = JsonNodeFactory.instance.objectNode();
+        if (responsePin.schema().isEmpty()) {
+            return emptyObject;
+        }
+        HttpWireSchema schema = responsePin.schema().orElseThrow();
+        try {
+            HttpWireValueValidator.validate(emptyObject, schema);
+            return emptyObject;
+        } catch (IllegalArgumentException ignored) {
+            return JsonNodeFactory.instance.nullNode();
         }
     }
 

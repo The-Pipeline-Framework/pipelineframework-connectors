@@ -187,6 +187,50 @@ class GmailQueryConnectorTest {
     }
 
     @Test
+    void getPreservesEmptyHeadersExtractsMultipartBodyAndClassifiesQuota403AsTemporary() {
+        Gmail multipartClient = client(url -> jsonResponse(200, """
+            {"id":"message-mp","threadId":"thread-mp","labelIds":["INBOX"],
+             "payload":{"mimeType":"multipart/alternative",
+                        "headers":[{"name":"Subject","value":""},{"name":"From","value":"a@example.com"}],
+                        "body":{"size":0},
+                        "parts":[
+                          {"mimeType":"text/html","body":{"data":"PGI-aGk8L2I-"}},
+                          {"mimeType":"text/plain","body":{"data":"aGk"}}
+                        ]}}
+            """));
+        GmailQueryConnector connector = startedConnector(
+            resolver(Map.of("tenant-a", multipartClient), new ArrayList<>(), new AtomicInteger()));
+        QueryOperation<GmailGetMessageRequest, GmailGetMessageConfiguration, GmailMessage> getOperation =
+            operation(connector, "get.message");
+
+        QueryOutcome<GmailMessage> outcome = getOperation.query(new QueryInvocation<>(
+            new GmailGetMessageRequest("message-mp"),
+            new GmailGetMessageConfiguration(),
+            GmailMessage.class,
+            context("tenant-a", "get.message"))).toCompletableFuture().join();
+
+        GmailMessage message = (GmailMessage) assertInstanceOf(QueryOutcome.Found.class, outcome).output();
+        assertEquals(Optional.of(""), message.headers().stream()
+            .filter(h -> h.name().equals("Subject")).map(GmailMessageHeader::value).findFirst());
+        assertEquals(Optional.of("aGk"), message.bodyData());
+
+        Gmail quotaClient = client(url -> jsonResponse(403, """
+            {"error":{"code":403,"message":"Rate Limit Exceeded",
+                      "errors":[{"domain":"usageLimits","reason":"rateLimitExceeded","message":"Rate Limit Exceeded"}]}}
+            """));
+        GmailQueryConnector quotaConnector = startedConnector(
+            resolver(Map.of("tenant-a", quotaClient), new ArrayList<>(), new AtomicInteger()));
+        QueryOperation<GmailGetMessageRequest, GmailGetMessageConfiguration, GmailMessage> quotaOperation =
+            operation(quotaConnector, "get.message");
+        QueryOutcome<GmailMessage> quotaOutcome = quotaOperation.query(new QueryInvocation<>(
+            new GmailGetMessageRequest("message-mp"),
+            new GmailGetMessageConfiguration(),
+            GmailMessage.class,
+            context("tenant-a", "get.message"))).toCompletableFuture().join();
+        assertInstanceOf(QueryOutcome.TemporarilyUnavailable.class, quotaOutcome);
+    }
+
+    @Test
     void missingTenantAndResolverFailuresReturnCredentialFreeAuthenticationOutcome() {
         AtomicInteger resolutions = new AtomicInteger();
         ConnectionResolver resolver = new ConnectionResolver() {

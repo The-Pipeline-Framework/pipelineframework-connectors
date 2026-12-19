@@ -94,7 +94,7 @@ public final class HttpWireValueValidator {
         return switch (type) {
             case "null" -> value.isNull();
             case "boolean" -> value.isBoolean();
-            case "integer" -> value.isIntegralNumber();
+            case "integer" -> isWholeNumber(value);
             case "number" -> value.isNumber();
             case "string" -> value.isString();
             case "array" -> value.isArray();
@@ -103,7 +103,24 @@ public final class HttpWireValueValidator {
         };
     }
 
+    private static boolean isWholeNumber(JsonNode value) {
+        if (value.isIntegralNumber()) return true;
+        if (!value.isNumber()) return false;
+        if (value.isFloatingPointNumber()) {
+            double raw = value.doubleValue();
+            if (Double.isNaN(raw) || Double.isInfinite(raw)) return false;
+        }
+        return value.decimalValue().stripTrailingZeros().scale() <= 0;
+    }
+
     private static void object(JsonNode value, JsonNode schema, HttpWireSchema owner, String path, int depth) {
+        int size = value.size();
+        if (schema.path("minProperties").canConvertToInt() && size < schema.path("minProperties").intValue()) {
+            throw new IllegalArgumentException("HTTP wire object has fewer fields than minProperties at " + path);
+        }
+        if (schema.path("maxProperties").canConvertToInt() && size > schema.path("maxProperties").intValue()) {
+            throw new IllegalArgumentException("HTTP wire object exceeds maxProperties at " + path);
+        }
         JsonNode required = schema.path("required");
         if (required.isArray()) {
             required.forEach(field -> {

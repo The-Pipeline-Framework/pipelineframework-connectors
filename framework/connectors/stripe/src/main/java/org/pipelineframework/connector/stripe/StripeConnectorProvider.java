@@ -872,10 +872,16 @@ public final class StripeConnectorProvider implements ConnectorProvider<StripePr
                         if (!response.is2xx()) {
                             return new CommandReconciliationResult.Unresolved<StripeInvoice>("inquiry-unavailable");
                         }
-                        StripeInvoice invoice = StripeWireCodec.decodeInvoice(
-                            StripeWireCodec.readJson(response.body()));
+                        JsonNode invoiceJson = StripeWireCodec.readJson(response.body());
+                        StripeInvoice invoice = StripeWireCodec.decodeInvoice(invoiceJson);
                         if (invoice.status() == null || !FINALIZED_INVOICE_STATUSES.contains(invoice.status())) {
                             return new CommandReconciliationResult.Unresolved<StripeInvoice>("invoice-still-draft");
+                        }
+                        JsonNode autoAdvanceNode = invoiceJson.get("auto_advance");
+                        if (autoAdvanceNode == null || !autoAdvanceNode.isBoolean()
+                            || autoAdvanceNode.booleanValue() != inv.input().autoAdvance()) {
+                            return new CommandReconciliationResult.Unresolved<StripeInvoice>(
+                                "invoice-auto-advance-mismatch");
                         }
                         CommandReference receipt = new CommandReference(
                             REF, invoice.invoiceId(), CommandReferencePurpose.RECONCILIATION);
