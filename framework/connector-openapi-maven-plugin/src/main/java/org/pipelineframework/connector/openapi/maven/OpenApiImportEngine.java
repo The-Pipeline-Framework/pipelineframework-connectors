@@ -421,7 +421,9 @@ final class OpenApiImportEngine {
             boolean noContentSuccess = success && "204".equals(status) && mediaType.isEmpty()
                 && (response.getContent() == null || response.getContent().isEmpty());
             Optional<HttpWireSchema> wireSchema = Optional.empty();
-            if (success && !noContentSuccess) {
+            if (noContentSuccess) {
+                wireSchema = Optional.of(new HttpWireSchema("{\"type\":\"object\"}"));
+            } else if (success) {
                 var media = media(response.getContent(), mediaType.orElseThrow(() ->
                     new IllegalArgumentException("successful OpenAPI response requires mediaType")), "response " + status);
                 wireSchema = Optional.of(new HttpWireSchema(HttpPinnedJson.canonicalize(
