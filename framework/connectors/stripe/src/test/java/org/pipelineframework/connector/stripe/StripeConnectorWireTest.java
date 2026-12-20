@@ -514,11 +514,15 @@ class StripeConnectorWireTest {
             StripeInvoice.class, "cmd-fin-1", "occ-fin-1", "att-1",
             StripeWireCodec.canonicalInputSha256(finReq), finOp.recoveryTarget(finInv).orElseThrow());
 
-        handler.set(r -> StubHttpResponse.ok("req_f1", "{\"id\":\"in_rec_1\",\"status\":\"draft\",\"livemode\":false}"));
+        handler.set(r -> StubHttpResponse.ok("req_f1", "{\"id\":\"in_rec_1\",\"status\":\"draft\",\"auto_advance\":true,\"livemode\":false}"));
         assertEquals("invoice-still-draft", assertInstanceOf(CommandReconciliationResult.Unresolved.class,
             finOp.reconcile(new CommandReconciliationInvocation<>(finInv, finBinding)).toCompletableFuture().join()).code());
 
-        handler.set(r -> StubHttpResponse.ok("req_f2", "{\"id\":\"in_rec_1\",\"status\":\"open\",\"livemode\":false}"));
+        handler.set(r -> StubHttpResponse.ok("req_f1b", "{\"id\":\"in_rec_1\",\"status\":\"open\",\"auto_advance\":false,\"livemode\":false}"));
+        assertEquals("invoice-auto-advance-mismatch", assertInstanceOf(CommandReconciliationResult.Unresolved.class,
+            finOp.reconcile(new CommandReconciliationInvocation<>(finInv, finBinding)).toCompletableFuture().join()).code());
+
+        handler.set(r -> StubHttpResponse.ok("req_f2", "{\"id\":\"in_rec_1\",\"status\":\"open\",\"auto_advance\":true,\"livemode\":false}"));
         var finConfirmed = assertInstanceOf(CommandReconciliationResult.ConfirmedSucceeded.class,
             finOp.reconcile(new CommandReconciliationInvocation<>(finInv, finBinding)).toCompletableFuture().join());
         assertEquals("open", ((StripeInvoice) finConfirmed.outcome().output()).status());
@@ -988,5 +992,32 @@ class StripeConnectorWireTest {
         static StubHttpResponse ok(String requestId, String body) {
             return new StubHttpResponse(200, requestId, body, null);
         }
+    }
+
+    @Test
+    void rejectsNonLoopbackHttpPreservesLongHostPathIdentityAndBoundsResponseBytes() {
+        HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        assertThrows(IllegalArgumentException.class, () -> AuthenticatedStripeConnection.of(
+            client, TEST_API_KEY, Optional.empty(), URI.create("http://api.stripe.com"), Optional.empty(), Optional.empty()));
+
+        String longHost = "a".repeat(120) + ".gateway.example.test";
+        AuthenticatedStripeConnection pathA = AuthenticatedStripeConnection.of(
+            client, TEST_API_KEY, Optional.empty(), URI.create("https://" + longHost + "/v1/tenant-a"),
+            Optional.empty(), Optional.of("acct_test_01"));
+        AuthenticatedStripeConnection pathB = AuthenticatedStripeConnection.of(
+            client, TEST_API_KEY, Optional.empty(), URI.create("https://" + longHost + "/v1/tenant-b"),
+            Optional.empty(), Optional.of("acct_test_01"));
+        String idA = pathA.recoveryDestinationIdentity(new ConnectionRef("stripe.primary"), Optional.empty());
+        String idB = pathB.recoveryDestinationIdentity(new ConnectionRef("stripe.primary"), Optional.empty());
+        assertTrue(idA.length() <= 128 && idB.length() <= 128);
+        assertFalse(idA.equals(idB));
+
+        handler.set(r -> StubHttpResponse.ok("req_big", "{\"data\":\"" + "x".repeat(256) + "\"}"));
+        AuthenticatedStripeConnection conn = AuthenticatedStripeConnection.of(
+            client, TEST_API_KEY, Optional.empty(), baseUri, Optional.empty(), Optional.of("acct_test_01"));
+        java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(URI.create(baseUri + "/v1/customers"))
+            .GET().build();
+        assertThrows(java.util.concurrent.CompletionException.class, () ->
+            StripeWireClient.send(conn, req, java.time.Duration.ofSeconds(5), 32).toCompletableFuture().join());
     }
 }

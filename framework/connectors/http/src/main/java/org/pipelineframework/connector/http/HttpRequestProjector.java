@@ -74,10 +74,12 @@ final class HttpRequestProjector {
             putHeader(headers, target.name(), List.of(identity.providerIdempotencyKey()));
         });
         String queryString = query.stream().map(value -> encode(value.name(), false) + "="
-            + encode(value.value(), value.allowReserved())).reduce((left, right) -> left + "&" + right).orElse("");
+            + (value.preEncoded() ? value.value() : encode(value.value(), value.allowReserved())))
+            .reduce((left, right) -> left + "&" + right).orElse("");
         URI uri = requestUri(connection.baseUri(), path, queryString);
         String cookieHeader = cookies.stream().map(value -> encode(value.name(), false) + "="
-            + encode(value.value(), false)).reduce((left, right) -> left + "; " + right).orElse("");
+            + (value.preEncoded() ? value.value() : encode(value.value(), false)))
+            .reduce((left, right) -> left + "; " + right).orElse("");
         byte[] body = pin.requestBody().map(requestBody -> body(requestBody, requestInput)).orElseGet(() -> new byte[0]);
         if (!cookieHeader.isEmpty()) putHeader(headers, "Cookie", List.of(cookieHeader));
         if (body.length > 0) pin.requestBody().ifPresent(value ->
@@ -143,10 +145,24 @@ final class HttpRequestProjector {
     }
 
     private static URI requestUri(URI baseUri, String path, String query) {
+        for (String segment : path.split("/", -1)) {
+            if (".".equals(segment) || "..".equals(segment)) {
+                throw new IllegalArgumentException("pinned HTTP path escaped the application-owned base URI");
+            }
+        }
         String base = baseUri.toString();
         while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
         URI result = URI.create(base + path + (query.isEmpty() ? "" : "?" + query)).normalize();
-        if (!sameOrigin(baseUri, result) || result.getPath().contains("/../") || result.getPath().endsWith("/..")) {
+        String basePath = baseUri.normalize().getRawPath();
+        if (basePath == null) basePath = "";
+        while (basePath.endsWith("/")) basePath = basePath.substring(0, basePath.length() - 1);
+        String resultPath = result.getRawPath();
+        if (resultPath == null) resultPath = "";
+        boolean withinBasePath = basePath.isEmpty()
+            || resultPath.equals(basePath)
+            || resultPath.startsWith(basePath + "/");
+        if (!sameOrigin(baseUri, result) || !withinBasePath
+            || result.getPath().contains("/../") || result.getPath().endsWith("/..")) {
             throw new IllegalArgumentException("pinned HTTP path escaped the application-owned base URI");
         }
         return result;
@@ -228,20 +244,26 @@ final class HttpRequestProjector {
         if (value.isArray()) {
             if (explode) {
                 List<QueryValue> values = new ArrayList<>();
-                value.forEach(item -> values.add(new QueryValue(name, scalar(item), allowReserved)));
+                value.forEach(item -> values.add(new QueryValue(name, scalar(item), allowReserved, false)));
                 return values;
             }
-            return List.of(new QueryValue(name, join(value, ","), allowReserved));
+            List<String> encodedItems = new ArrayList<>();
+            value.forEach(item -> encodedItems.add(encode(scalar(item), allowReserved)));
+            return List.of(new QueryValue(name, String.join(",", encodedItems), allowReserved, true));
         }
         if (value.isObject()) {
             List<Map.Entry<String, JsonNode>> fields = fields(value);
             if (explode) {
-                return fields.stream().map(entry -> new QueryValue(entry.getKey(), scalar(entry.getValue()), allowReserved)).toList();
+                return fields.stream()
+                    .map(entry -> new QueryValue(entry.getKey(), scalar(entry.getValue()), allowReserved, false))
+                    .toList();
             }
-            return List.of(new QueryValue(name, fields.stream().map(entry -> entry.getKey() + "," + scalar(entry.getValue()))
-                .reduce((left, right) -> left + "," + right).orElse(""), allowReserved));
+            String joined = fields.stream()
+                .map(entry -> encode(entry.getKey(), false) + "," + encode(scalar(entry.getValue()), allowReserved))
+                .reduce((left, right) -> left + "," + right).orElse("");
+            return List.of(new QueryValue(name, joined, allowReserved, true));
         }
-        return List.of(new QueryValue(name, scalar(value), allowReserved));
+        return List.of(new QueryValue(name, scalar(value), allowReserved, false));
     }
 
     private static List<QueryValue> delimited(String name, JsonNode value, String delimiter, boolean allowReserved) {
@@ -305,6 +327,9 @@ final class HttpRequestProjector {
         return encoded.toString();
     }
 
-    private record QueryValue(String name, String value, boolean allowReserved) {
+    private record QueryValue(String name, String value, boolean allowReserved, boolean preEncoded) {
+        private QueryValue(String name, String value, boolean allowReserved) {
+            this(name, value, allowReserved, false);
+        }
     }
 }

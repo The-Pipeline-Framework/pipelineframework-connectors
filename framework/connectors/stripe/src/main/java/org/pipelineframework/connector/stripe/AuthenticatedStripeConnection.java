@@ -118,7 +118,11 @@ public final class AuthenticatedStripeConnection implements ResolvedConnection {
             + ":" + sanitizeToken(endpointToken)
             + pathSuffix
             + ":" + sanitizeToken(connectionRef.value());
-        return candidate.length() > 128 ? candidate.substring(0, 128) : candidate;
+        if (candidate.length() <= 128) {
+            return candidate;
+        }
+        String digest = StripeValues.sha256Hex(candidate).substring(0, 32);
+        return candidate.substring(0, 95) + ":" + digest;
     }
 
     private static URI normalizeBaseUri(URI uri) {
@@ -128,6 +132,9 @@ public final class AuthenticatedStripeConnection implements ResolvedConnection {
         }
         if (uri.getHost() == null || uri.getHost().isBlank()) {
             throw new IllegalArgumentException("Stripe baseUri must include a host");
+        }
+        if ("http".equalsIgnoreCase(scheme) && !isLoopbackHost(uri.getHost())) {
+            throw new IllegalArgumentException("Stripe baseUri must use https for non-loopback hosts");
         }
         if (uri.getRawUserInfo() != null) {
             throw new IllegalArgumentException("Stripe baseUri must not contain embedded userinfo credentials");
@@ -140,6 +147,47 @@ public final class AuthenticatedStripeConnection implements ResolvedConnection {
             text = text.substring(0, text.length() - 1);
         }
         return URI.create(text);
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        String normalized = host.toLowerCase(Locale.ROOT);
+        if ("localhost".equals(normalized) || "127.0.0.1".equals(normalized) || "::1".equals(normalized) || "[::1]".equals(normalized)) {
+            return true;
+        }
+        String unwrapped = normalized.startsWith("[") && normalized.endsWith("]")
+            ? normalized.substring(1, normalized.length() - 1)
+            : normalized;
+        if (isNumericIpLiteral(unwrapped)) {
+            try {
+                return java.net.InetAddress.getByName(unwrapped).isLoopbackAddress();
+            } catch (java.net.UnknownHostException ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNumericIpLiteral(String host) {
+        if (host.isEmpty()) {
+            return false;
+        }
+        boolean hasColon = host.indexOf(':') >= 0;
+        if (hasColon) {
+            for (int i = 0; i < host.length(); i++) {
+                char c = host.charAt(i);
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == ':' || c == '.')) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (!((c >= '0' && c <= '9') || c == '.')) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String sanitizeToken(String raw) {

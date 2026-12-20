@@ -348,6 +348,55 @@ class HttpConnectorTest {
         assertEquals("https://api.example.test/api/snapshot", seen.get().uri().toASCIIString());
     }
 
+    @Test
+    void acceptsInboundEventMappingKeysAndRejectsUnreferencedBindings() {
+        HttpOperationPin pin = queryPin();
+        var bindingsWithWebhook = new java.util.ArrayList<>(directBindings(pin).bindings());
+        bindingsWithWebhook.add(new HttpOperationRepresentationBinding(
+            "http.webhook.payload", HttpRepresentationMode.DIRECT, Optional.empty(), Optional.empty(), DIRECT));
+        var inboundEvent = new HttpInboundEventPin(
+            "order.created", 1, LookupOutput.class.getName(), "orderCreated", "POST", "application/json",
+            OBJECT, "http.webhook.payload", HttpSecurityConstraint.none(), Optional.empty(), Optional.empty(),
+            202, SOURCE);
+
+        HttpConnector loaded = new HttpConnector(
+            new HttpOperationCatalog(List.of(pin)),
+            new HttpOperationBindingCatalog(bindingsWithWebhook),
+            new HttpInboundEventCatalog(List.of(inboundEvent)),
+            manifests(pin, pin.outputType()),
+            getClass().getClassLoader());
+        assertEquals(1, loaded.operations().size());
+
+        // An operation pin whose mapping is not materialized in the binding catalog (e.g., unused OpenAPI operation)
+        // must not fail connector startup; unreferenced bindings still fail closed.
+        var partialBindings = new HttpOperationBindingCatalog(List.of(
+            new HttpOperationRepresentationBinding(pin.requestMappingKey(), HttpRepresentationMode.DIRECT,
+                Optional.empty(), Optional.empty(), DIRECT)));
+        assertEquals(1, new HttpConnector(
+            new HttpOperationCatalog(List.of(pin)), partialBindings, new HttpInboundEventCatalog(List.of()),
+            manifests(pin, pin.outputType()), getClass().getClassLoader()).operations().size());
+    }
+
+    @Test
+    void acceptsEmpty204NoContentSuccessResponses() throws Exception {
+        server.createContext("/api/delete-item", exchange -> {
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        HttpOperationPin original = commandPin("/delete-item");
+        HttpOperationPin deletePin = new HttpOperationPin(
+            original.operation(), ConnectorOperationKind.COMMAND, 1, original.inputType(), LookupOutput.class.getName(),
+            "DELETE", "/delete-item", List.of(), Optional.empty(),
+            List.of(new HttpResponsePin("204", Optional.empty(), HttpResponseOutcome.SUCCEEDED,
+                Optional.of("http.delete.response"), Optional.empty(),
+                Optional.of(CommandMachineConfirmation.PROVIDER_ACKNOWLEDGED), Optional.of(OBJECT))),
+            HttpSecurityConstraint.none(), original.requestSchema(), original.requestMappingKey(),
+            original.providerIdempotencyKey(), SOURCE);
+
+        CommandOutcome<LookupOutput> outcome = dispatch(deletePin);
+        assertInstanceOf(CommandOutcome.Succeeded.class, outcome);
+    }
+
     private CommandOutcome<LookupOutput> dispatch(HttpOperationPin pin) throws Exception {
         HttpConnector connector = connector(pin);
         connector.start(runtime(connection(Set.of(), HttpAuthorizationProvider.none())), configuration())

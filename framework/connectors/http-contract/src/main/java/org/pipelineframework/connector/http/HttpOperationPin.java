@@ -196,7 +196,7 @@ public record HttpOperationPin(
         Set<String> pathParameters = new HashSet<>();
         for (HttpParameterPin parameter : parameters) {
             Objects.requireNonNull(parameter, "HTTP parameter must not be null");
-            String key = parameter.location() + ":" + parameter.name().toLowerCase(Locale.ROOT);
+            String key = parameterKey(parameter.location(), parameter.name());
             if (!identities.add(key)) throw new IllegalArgumentException("duplicate HTTP parameter: " + key);
             if (parameter.location() == HttpParameterLocation.PATH) pathParameters.add(parameter.name());
         }
@@ -207,21 +207,25 @@ public record HttpOperationPin(
             throw new IllegalArgumentException("HTTP path template slots must exactly match pinned path parameters");
         }
         security.requirements().stream().flatMap(requirement -> requirement.targets().stream()).forEach(target -> {
-            String key = target.location() + ":" + target.name().toLowerCase(Locale.ROOT);
+            String key = parameterKey(target.location(), target.name());
             if (identities.contains(key)) {
                 throw new IllegalArgumentException("HTTP authorization target collides with an input parameter: " + key);
             }
         });
         idempotencyKey.ifPresent(target -> {
-            String key = target.location() + ":" + target.name().toLowerCase(Locale.ROOT);
+            String key = parameterKey(target.location(), target.name());
             if (identities.contains(key)) {
                 throw new IllegalArgumentException("provider idempotency-key target collides with an input parameter");
             }
             if (security.requirements().stream().flatMap(requirement -> requirement.targets().stream())
-                .anyMatch(auth -> auth.location() == target.location() && auth.name().equalsIgnoreCase(target.name()))) {
+                .anyMatch(auth -> parameterKey(auth.location(), auth.name()).equals(key))) {
                 throw new IllegalArgumentException("provider idempotency-key target collides with authorization material");
             }
         });
+    }
+
+    private static String parameterKey(HttpParameterLocation location, String name) {
+        return location + ":" + (location == HttpParameterLocation.HEADER ? name.toLowerCase(Locale.ROOT) : name);
     }
 
     private static void validateResponses(ConnectorOperationKind kind, List<HttpResponsePin> responses) {

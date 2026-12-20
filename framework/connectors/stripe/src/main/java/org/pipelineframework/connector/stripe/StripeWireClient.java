@@ -1,19 +1,25 @@
 package org.pipelineframework.connector.stripe;
 
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import tools.jackson.databind.JsonNode;
 import org.pipelineframework.connector.CommandConfirmation;
@@ -31,6 +37,7 @@ import org.pipelineframework.connector.QueryOutcome;
 final class StripeWireClient {
     private static final String USER_AGENT = "pipelineframework-stripe-connector/1.0";
     static final String REF_STRIPE_REQUEST = "stripe.request";
+    static final int DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
     private StripeWireClient() {
     }
@@ -110,12 +117,21 @@ final class StripeWireClient {
         HttpRequest request,
         Duration timeout
     ) {
-        CompletableFuture<HttpResponse<String>> httpFuture = connection.httpClient()
-            .sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        return send(connection, request, timeout, DEFAULT_MAX_RESPONSE_BYTES);
+    }
+
+    static CompletionStage<RawResponse> send(
+        AuthenticatedStripeConnection connection,
+        HttpRequest request,
+        Duration timeout,
+        int maxResponseBytes
+    ) {
+        CompletableFuture<HttpResponse<byte[]>> httpFuture = connection.httpClient()
+            .sendAsync(request, new BoundedBodyHandler(maxResponseBytes));
         CompletableFuture<RawResponse> bounded = httpFuture
             .thenApply(response -> new RawResponse(
                 response.statusCode(),
-                response.body(),
+                new String(response.body(), StandardCharsets.UTF_8),
                 response.headers().firstValue("Request-Id"),
                 response.headers().firstValue("Stripe-Should-Retry")))
             .orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
@@ -125,6 +141,87 @@ final class StripeWireClient {
             }
         });
         return bounded;
+    }
+
+    private static final class BoundedBodyHandler implements HttpResponse.BodyHandler<byte[]> {
+        private final int maxBytes;
+
+        private BoundedBodyHandler(int maxBytes) {
+            if (maxBytes < 1) {
+                throw new IllegalArgumentException("maxBytes must be positive");
+            }
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public HttpResponse.BodySubscriber<byte[]> apply(HttpResponse.ResponseInfo responseInfo) {
+            Objects.requireNonNull(responseInfo, "Stripe HTTP response info must not be null");
+            return new BoundedBodySubscriber(maxBytes);
+        }
+    }
+
+    private static final class BoundedBodySubscriber implements HttpResponse.BodySubscriber<byte[]> {
+        private final int maxBytes;
+        private final CompletableFuture<byte[]> body = new CompletableFuture<>();
+        private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        private final AtomicBoolean done = new AtomicBoolean();
+        private Flow.Subscription subscription;
+
+        private BoundedBodySubscriber(int maxBytes) {
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public CompletionStage<byte[]> getBody() {
+            return body;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription value) {
+            subscription = Objects.requireNonNull(value, "Stripe HTTP body subscription must not be null");
+            subscription.request(1);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> items) {
+            if (done.get()) return;
+            try {
+                for (ByteBuffer item : items) {
+                    int remaining = item.remaining();
+                    if (remaining > maxBytes - buffer.size()) {
+                        fail(new IllegalStateException("Stripe response exceeds maximum allowed size of " + maxBytes + " bytes"));
+                        return;
+                    }
+                    byte[] chunk = new byte[remaining];
+                    item.get(chunk);
+                    buffer.writeBytes(chunk);
+                }
+                subscription.request(1);
+            } catch (RuntimeException failure) {
+                fail(failure);
+            }
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            if (done.compareAndSet(false, true)) {
+                body.completeExceptionally(throwable);
+            }
+        }
+
+        @Override
+        public void onComplete() {
+            if (done.compareAndSet(false, true)) {
+                body.complete(buffer.toByteArray());
+            }
+        }
+
+        private void fail(RuntimeException failure) {
+            if (done.compareAndSet(false, true)) {
+                subscription.cancel();
+                body.completeExceptionally(failure);
+            }
+        }
     }
 
     static <O> CommandOutcome<O> classifyCommandError(RawResponse response) {

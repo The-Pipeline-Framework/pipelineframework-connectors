@@ -63,7 +63,7 @@ public final class HttpConnector implements ConnectorProvider<HttpProviderConfig
 
     HttpConnector(ClassLoader classLoader) {
         this(HttpOperationCatalog.load(classLoader), HttpOperationBindingCatalog.load(classLoader),
-            ConnectorProviderManifestLoader.load(classLoader), classLoader);
+            HttpInboundEventCatalog.load(classLoader), ConnectorProviderManifestLoader.load(classLoader), classLoader);
     }
 
     HttpConnector(
@@ -72,7 +72,17 @@ public final class HttpConnector implements ConnectorProvider<HttpProviderConfig
         ConnectorProviderManifestCatalog manifests,
         ClassLoader classLoader
     ) {
-        validatePins(pins, bindings, manifests);
+        this(pins, bindings, HttpInboundEventCatalog.load(classLoader), manifests, classLoader);
+    }
+
+    HttpConnector(
+        HttpOperationCatalog pins,
+        HttpOperationBindingCatalog bindings,
+        HttpInboundEventCatalog inboundEvents,
+        ConnectorProviderManifestCatalog manifests,
+        ClassLoader classLoader
+    ) {
+        validatePins(pins, bindings, inboundEvents, manifests);
         representations = new HttpRepresentationBindings(bindings, classLoader);
         operations = pins.operations().stream().map(this::operation).toList();
     }
@@ -358,6 +368,7 @@ public final class HttpConnector implements ConnectorProvider<HttpProviderConfig
     private static void validatePins(
         HttpOperationCatalog pins,
         HttpOperationBindingCatalog bindings,
+        HttpInboundEventCatalog inboundEvents,
         ConnectorProviderManifestCatalog manifests
     ) {
         pins.validateCallbacks(manifests);
@@ -403,8 +414,14 @@ public final class HttpConnector implements ConnectorProvider<HttpProviderConfig
             throw new IllegalStateException("Connector metadata contains an HTTP operation absent from private pins: "
                 + descriptors.keySet().stream().sorted().findFirst().orElseThrow());
         }
+        Set<String> allowedMappings = new java.util.HashSet<>(referencedMappings);
+        if (inboundEvents != null) {
+            inboundEvents.events().stream()
+                .map(HttpInboundEventPin::payloadMappingKey)
+                .forEach(allowedMappings::add);
+        }
         bindings.bindings().stream().map(HttpOperationRepresentationBinding::mappingKey)
-            .filter(mappingKey -> !referencedMappings.contains(mappingKey)).findFirst().ifPresent(mappingKey -> {
+            .filter(mappingKey -> !allowedMappings.contains(mappingKey)).findFirst().ifPresent(mappingKey -> {
                 throw new IllegalStateException(
                     "compiler-resolved HTTP mapping is not referenced by an immutable operation pin: " + mappingKey);
             });
