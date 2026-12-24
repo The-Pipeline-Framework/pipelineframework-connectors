@@ -170,10 +170,31 @@ public final class MongoQueryPlan {
      * projection is declared so full documents are returned for direct record component binding.
      */
     public Optional<Bson> buildServerProjection() {
+        return buildServerProjection(Object.class);
+    }
+
+    /**
+     * Builds a server-side BSON projection covering all projected output fields, any unmapped
+     * fallback record component names (plus {@code _id} for {@code id}), and all {@code orderBy}
+     * fields (needed by {@link OrderingGuard}). Returns empty when no explicit projection is
+     * declared so full documents are returned for direct binding.
+     */
+    public Optional<Bson> buildServerProjection(Class<?> outputType) {
         if (projection.isEmpty()) {
             return Optional.empty();
         }
         Set<String> included = new LinkedHashSet<>(projection.values());
+        if (outputType != null && outputType.isRecord()) {
+            for (var component : outputType.getRecordComponents()) {
+                String name = component.getName();
+                if (!projection.containsKey(name)) {
+                    included.add(name);
+                    if ("id".equals(name)) {
+                        included.add("_id");
+                    }
+                }
+            }
+        }
         included.addAll(orderBy.keySet());
         return Optional.of(Projections.include(removeCoveredChildPaths(included)));
     }
@@ -265,6 +286,9 @@ public final class MongoQueryPlan {
     ) {
         if (rawValues.size() == 1 && isInputReference(rawValues.getFirst())) {
             Object bound = bindRawValue(rawValues.getFirst(), input);
+            while (bound instanceof Optional<?> opt) {
+                bound = opt.orElse(null);
+            }
             if (bound == null) {
                 throw new IllegalArgumentException(
                     "MongoDB predicate '" + operator + "' on '" + fieldPath + "' must not bind to null or Optional.empty()");
@@ -525,7 +549,7 @@ public final class MongoQueryPlan {
             Objects.requireNonNull(document, "document must not be null");
             List<Object> currentTuple = new ArrayList<>(orderPaths.size());
             for (String path : orderPaths) {
-                currentTuple.add(MongoDocumentProjector.readPath(document, path).orElse(null));
+                currentTuple.add(readOrderingValue(document, path).orElse(null));
             }
             if (previousTuple != null && tuplesEqual(previousTuple, currentTuple)) {
                 throw new IllegalStateException(
@@ -534,6 +558,31 @@ public final class MongoQueryPlan {
                         + ". Declared uniqueBy does not uniquely order the collection.");
             }
             previousTuple = currentTuple;
+        }
+
+        private static Optional<Object> readOrderingValue(Document document, String dottedPath) {
+            Object current = document;
+            for (String segment : dottedPath.split("\\.")) {
+                if (current instanceof Collection<?> || (current != null && current.getClass().isArray())) {
+                    throw new IllegalStateException(
+                        "MongoDB streaming query orderBy path '" + dottedPath
+                            + "' traverses an array; total ordering requires scalar fields (ADR-0019).");
+                }
+                if (!(current instanceof Map<?, ?> map) || !map.containsKey(segment)) {
+                    return Optional.empty();
+                }
+                current = map.get(segment);
+                if (current == null) {
+                    return Optional.empty();
+                }
+            }
+            if (current instanceof Collection<?> || current.getClass().isArray()) {
+                throw new IllegalStateException(
+                    "MongoDB streaming query orderBy path '" + dottedPath
+                        + "' resolved to an array; MongoDB compares array fields by min/max element, "
+                        + "so total ordering requires scalar fields (ADR-0019).");
+            }
+            return Optional.of(current);
         }
 
         private static boolean tuplesEqual(List<Object> a, List<Object> b) {

@@ -146,6 +146,10 @@ public final class MongoDocumentProjector {
             throw typeMismatch(path, raw, rawClass);
         }
         if (rawClass.isRecord()) {
+            if (rawClass.getTypeParameters().length > 0) {
+                throw new IllegalArgumentException(
+                    "MongoDB query nested generic record '" + rawClass.getName() + "' at '" + path + "' is not supported in v1");
+            }
             if (raw instanceof Document doc) {
                 return projectRecord(doc, rawClass, Map.of());
             }
@@ -382,6 +386,14 @@ public final class MongoDocumentProjector {
     private static Map<String, Object> convertMap(Object raw, Type targetType, String path) {
         if (!(raw instanceof Map<?, ?> entries)) {
             throw typeMismatch(path, raw, Map.class);
+        }
+        if (targetType instanceof ParameterizedType pt && pt.getActualTypeArguments().length == 2) {
+            Class<?> keyClass = rawClassOf(pt.getActualTypeArguments()[0]);
+            if (keyClass != String.class && keyClass != Object.class) {
+                throw new IllegalArgumentException(
+                    "MongoDB query map at '" + path + "' requires String keys, declared key type is "
+                        + keyClass.getName());
+            }
         }
         Type valueType = secondTypeArgument(targetType).orElse(Object.class);
         Map<String, Object> converted = new LinkedHashMap<>(entries.size());

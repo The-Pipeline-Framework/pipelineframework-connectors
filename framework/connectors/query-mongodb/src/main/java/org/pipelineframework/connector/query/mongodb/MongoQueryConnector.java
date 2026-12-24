@@ -164,7 +164,7 @@ public final class MongoQueryConnector implements ConnectorProvider<Void> {
             return CompletableFuture.failedStage(failure);
         }
         FindOptions options = new FindOptions().limit(plan.findOneMaxResults());
-        plan.buildServerProjection().ifPresent(options::projection);
+        plan.buildServerProjection(outputType).ifPresent(options::projection);
         plan.buildSort().ifPresent(options::sort);
 
         Uni<Object> query = collection.find(filter, options).collect().asList().map(documents -> {
@@ -248,13 +248,12 @@ public final class MongoQueryConnector implements ConnectorProvider<Void> {
             ReactiveMongoCollection<Document> collection = resolveCollection(plan);
             Bson filter = plan.buildFilter(invocation.input());
             FindOptions options = new FindOptions();
-            plan.buildServerProjection().ifPresent(options::projection);
-            plan.buildSort().ifPresent(options::sort);
-            plan.streamingLimit().ifPresent(options::limit);
-
             Class<Object> outputType = (Class<Object>) invocation.outputType();
             Optional<Function<Object, ?>> localMapper =
                 (Optional<Function<Object, ?>>) (Optional<?>) invocation.localResultMapper();
+            plan.buildServerProjection(outputType).ifPresent(options::projection);
+            plan.buildSort().ifPresent(options::sort);
+            plan.streamingLimit().ifPresent(options::limit);
 
             Multi<Document> cursor = collection.find(filter, options);
             MongoCursorPublisher<Object> publisher = new MongoCursorPublisher<>(

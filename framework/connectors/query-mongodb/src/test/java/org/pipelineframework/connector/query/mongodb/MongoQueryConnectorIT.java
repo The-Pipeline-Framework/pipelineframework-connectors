@@ -367,6 +367,9 @@ class MongoQueryConnectorIT {
         assertThrows(
             IllegalStateException.class,
             () -> Multi.createFrom().publisher(failingStream.rows()).collect().asList().await().atMost(TIMEOUT));
+        assertThrows(
+            java.util.concurrent.ExecutionException.class,
+            () -> failingStream.termination().toCompletableFuture().get(15, TimeUnit.SECONDS));
         assertTrue(failingStream.termination().toCompletableFuture().isCompletedExceptionally());
     }
 
