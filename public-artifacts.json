@@ -11,6 +11,7 @@
     {"artifactId": "graphql-connector", "packaging": "jar"},
     {"artifactId": "graphql-smallrye-connector", "packaging": "jar"},
     {"artifactId": "query-hibernate-reactive-connector", "packaging": "jar"},
+    {"artifactId": "query-mongodb-connector", "packaging": "jar"},
     {"artifactId": "embedding-query-connector", "packaging": "jar"},
     {"artifactId": "embedding-query-langchain4j-connector", "packaging": "jar"},
     {"artifactId": "vector-store-connector", "packaging": "jar"},
