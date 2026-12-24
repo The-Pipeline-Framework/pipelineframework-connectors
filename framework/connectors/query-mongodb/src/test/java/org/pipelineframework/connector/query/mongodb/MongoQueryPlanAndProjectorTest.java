@@ -452,6 +452,28 @@ class MongoQueryPlanAndProjectorTest {
         assertThrows(IllegalStateException.class, () -> numGuard.validateNext(new Document("v", 1.0)));
     }
 
+    @Test
+    void validatesWildcardMapKeyBounds() {
+        Document doc = new Document("entries", new Document("k1", "v1"));
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> MongoDocumentProjector.project(doc, InvalidUpperWildcardMap.class, Map.of()));
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> MongoDocumentProjector.project(doc, InvalidLowerWildcardMap.class, Map.of()));
+        ValidWildcardMap projected = MongoDocumentProjector.project(doc, ValidWildcardMap.class, Map.of());
+        assertEquals(Map.of("k1", "v1"), projected.entries());
+    }
+
+    record InvalidUpperWildcardMap(Map<? extends Integer, String> entries) {
+    }
+
+    record InvalidLowerWildcardMap(Map<? super Integer, String> entries) {
+    }
+
+    record ValidWildcardMap(Map<? extends CharSequence, String> entries) {
+    }
+
     enum Status {
         ACTIVE,
         ARCHIVED

@@ -388,11 +388,27 @@ public final class MongoDocumentProjector {
             throw typeMismatch(path, raw, Map.class);
         }
         if (targetType instanceof ParameterizedType pt && pt.getActualTypeArguments().length == 2) {
-            Class<?> keyClass = rawClassOf(pt.getActualTypeArguments()[0]);
-            if (keyClass != String.class && keyClass != Object.class) {
-                throw new IllegalArgumentException(
-                    "MongoDB query map at '" + path + "' requires String keys, declared key type is "
-                        + keyClass.getName());
+            Type keyArg = pt.getActualTypeArguments()[0];
+            if (keyArg instanceof java.lang.reflect.WildcardType wildcard) {
+                Type[] lower = wildcard.getLowerBounds();
+                if (lower.length > 0 && !rawClassOf(lower[0]).isAssignableFrom(String.class)) {
+                    throw new IllegalArgumentException(
+                        "MongoDB query map at '" + path + "' requires String-compatible keys, declared key bound is "
+                            + keyArg.getTypeName());
+                }
+                Type[] upper = wildcard.getUpperBounds();
+                if (upper.length > 0 && !rawClassOf(upper[0]).isAssignableFrom(String.class)) {
+                    throw new IllegalArgumentException(
+                        "MongoDB query map at '" + path + "' requires String-compatible keys, declared key bound is "
+                            + keyArg.getTypeName());
+                }
+            } else {
+                Class<?> keyClass = rawClassOf(keyArg);
+                if (!keyClass.isAssignableFrom(String.class)) {
+                    throw new IllegalArgumentException(
+                        "MongoDB query map at '" + path + "' requires String keys, declared key type is "
+                            + keyClass.getName());
+                }
             }
         }
         Type valueType = secondTypeArgument(targetType).orElse(Object.class);
