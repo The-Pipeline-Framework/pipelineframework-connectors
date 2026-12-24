@@ -57,14 +57,24 @@ final class MongoCursorPublisher<T> implements Flow.Publisher<T> {
             downstream.onError(new IllegalStateException("MongoDB Query stream supports only one subscription"));
             return;
         }
-        cursorStream.subscribe().withSubscriber(new CursorBridge(downstream));
+        try {
+            cursorStream.subscribe().withSubscriber(new CursorBridge(downstream));
+        } catch (Throwable failure) {
+            termination.completeExceptionally(failure);
+            throw failure;
+        }
     }
 
     private final class CursorBridge implements Flow.Subscriber<Document>, Flow.Subscription {
         private final Flow.Subscriber<? super T> downstream;
+        private final Object signalLock = new Object();
         private final AtomicBoolean terminated = new AtomicBoolean();
         private final AtomicLong emitted = new AtomicLong();
+        private final AtomicLong reserved = new AtomicLong();
         private volatile Flow.Subscription upstream;
+        private boolean emitting;
+        private boolean pendingCompletion;
+        private Throwable pendingFailure;
 
         private CursorBridge(Flow.Subscriber<? super T> downstream) {
             this.downstream = downstream;
@@ -89,16 +99,32 @@ final class MongoCursorPublisher<T> implements Flow.Publisher<T> {
             if (up == null) {
                 return;
             }
-            long toRequest = n;
-            if (semanticLimit.isPresent()) {
-                long remaining = semanticLimit.orElseThrow() - emitted.get();
-                if (remaining <= 0) {
+            long toRequest = reserveDemand(n);
+            if (toRequest == 0) {
+                if (semanticLimit.isPresent() && emitted.get() >= semanticLimit.orElseThrow()) {
                     complete();
-                    return;
                 }
-                toRequest = Math.min(n, remaining);
+                return;
             }
             up.request(toRequest);
+        }
+
+        private long reserveDemand(long n) {
+            if (semanticLimit.isEmpty()) {
+                return n;
+            }
+            long limit = semanticLimit.orElseThrow();
+            while (true) {
+                long current = reserved.get();
+                long remaining = limit - current;
+                if (remaining <= 0) {
+                    return 0;
+                }
+                long grant = Math.min(n, remaining);
+                if (reserved.compareAndSet(current, current + grant)) {
+                    return grant;
+                }
+            }
         }
 
         @Override
@@ -106,11 +132,24 @@ final class MongoCursorPublisher<T> implements Flow.Publisher<T> {
             if (!terminated.compareAndSet(false, true)) {
                 return;
             }
-            Flow.Subscription up = upstream;
-            if (up != null) {
-                up.cancel();
+            Throwable cancelFailure = null;
+            try {
+                Flow.Subscription up = upstream;
+                if (up != null) {
+                    up.cancel();
+                }
+            } catch (Throwable failure) {
+                cancelFailure = failure;
+            } finally {
+                synchronized (signalLock) {
+                    // Wait for any already-started downstream signal before finishing termination.
+                }
+                if (cancelFailure != null) {
+                    termination.completeExceptionally(cancelFailure);
+                } else {
+                    termination.complete(null);
+                }
             }
-            termination.complete(null);
         }
 
         @Override
@@ -126,10 +165,32 @@ final class MongoCursorPublisher<T> implements Flow.Publisher<T> {
                 fail(failure);
                 return;
             }
-            long count = emitted.incrementAndGet();
-            downstream.onNext(mapped);
-            if (semanticLimit.isPresent() && count >= semanticLimit.orElseThrow()) {
-                complete();
+            boolean hitLimit;
+            synchronized (signalLock) {
+                if (terminated.get()) {
+                    return;
+                }
+                long count = emitted.incrementAndGet();
+                hitLimit = semanticLimit.isPresent() && count >= semanticLimit.orElseThrow();
+                emitting = true;
+                try {
+                    downstream.onNext(mapped);
+                } catch (Throwable failure) {
+                    pendingFailure = failure;
+                } finally {
+                    emitting = false;
+                }
+                if (pendingFailure != null) {
+                    Throwable failure = pendingFailure;
+                    pendingFailure = null;
+                    pendingCompletion = false;
+                    terminateLocked(failure);
+                    return;
+                }
+                if (pendingCompletion || hitLimit) {
+                    pendingCompletion = false;
+                    terminateLocked(null);
+                }
             }
         }
 
@@ -138,8 +199,7 @@ final class MongoCursorPublisher<T> implements Flow.Publisher<T> {
             if (!terminated.compareAndSet(false, true)) {
                 return;
             }
-            downstream.onError(throwable);
-            termination.completeExceptionally(throwable);
+            signalTerminal(Objects.requireNonNull(throwable, "stream failure must not be null"));
         }
 
         @Override
@@ -147,32 +207,81 @@ final class MongoCursorPublisher<T> implements Flow.Publisher<T> {
             if (!terminated.compareAndSet(false, true)) {
                 return;
             }
-            downstream.onComplete();
-            termination.complete(null);
+            signalTerminal(null);
         }
 
         private void complete() {
-            if (!terminated.compareAndSet(false, true)) {
-                return;
+            synchronized (signalLock) {
+                if (emitting) {
+                    pendingCompletion = true;
+                    return;
+                }
+                terminateLocked(null);
             }
-            Flow.Subscription up = upstream;
-            if (up != null) {
-                up.cancel();
-            }
-            downstream.onComplete();
-            termination.complete(null);
         }
 
         private void fail(Throwable failure) {
+            Objects.requireNonNull(failure, "stream failure must not be null");
+            synchronized (signalLock) {
+                if (emitting) {
+                    pendingFailure = failure;
+                    return;
+                }
+                terminateLocked(failure);
+            }
+        }
+
+        private void terminateLocked(Throwable failure) {
             if (!terminated.compareAndSet(false, true)) {
                 return;
             }
-            Flow.Subscription up = upstream;
-            if (up != null) {
-                up.cancel();
+            try {
+                Flow.Subscription up = upstream;
+                if (up != null) {
+                    up.cancel();
+                }
+            } catch (Throwable ignored) {
+                // Keep termination progressing to downstream and termination stage.
             }
-            downstream.onError(failure);
-            termination.completeExceptionally(failure);
+            try {
+                if (failure == null) {
+                    downstream.onComplete();
+                } else {
+                    downstream.onError(failure);
+                }
+            } finally {
+                if (failure == null) {
+                    termination.complete(null);
+                } else {
+                    termination.completeExceptionally(failure);
+                }
+            }
+        }
+
+        private void signalTerminal(Throwable failure) {
+            synchronized (signalLock) {
+                if (emitting) {
+                    if (failure == null) {
+                        pendingCompletion = true;
+                    } else {
+                        pendingFailure = failure;
+                    }
+                    return;
+                }
+                try {
+                    if (failure == null) {
+                        downstream.onComplete();
+                    } else {
+                        downstream.onError(failure);
+                    }
+                } finally {
+                    if (failure == null) {
+                        termination.complete(null);
+                    } else {
+                        termination.completeExceptionally(failure);
+                    }
+                }
+            }
         }
     }
 }

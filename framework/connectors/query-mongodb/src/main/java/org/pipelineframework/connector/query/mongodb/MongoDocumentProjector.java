@@ -97,21 +97,25 @@ public final class MongoDocumentProjector {
                 String componentName = component.getName();
                 boolean explicitMapping = projection.containsKey(componentName);
                 String sourcePath = explicitMapping ? projection.get(componentName) : componentName;
+                String effectivePath = sourcePath;
                 Optional<Object> raw = readPath(document, sourcePath);
                 if (raw.isEmpty()
                     && !explicitMapping
                     && "id".equals(componentName)
                     && !document.containsKey("id")) {
-                    raw = readPath(document, "_id");
+                    effectivePath = "_id";
+                    raw = readPath(document, effectivePath);
                 }
                 if (component.getType() == Optional.class) {
                     Type elementType = singleTypeArgument(component.getGenericType()).orElse(Object.class);
-                    arguments[i] = raw.map(value -> convertValue(value, elementType, sourcePath));
+                    final String resolvedPath = effectivePath;
+                    arguments[i] = raw.map(value -> convertValue(value, elementType, resolvedPath));
                 } else {
+                    final String resolvedPath = effectivePath;
                     Object present = raw.orElseThrow(() -> new IllegalArgumentException(
-                        "MongoDB query projection field '" + sourcePath + "' for component '"
+                        "MongoDB query projection field '" + resolvedPath + "' for component '"
                             + componentName + "' must not be null or absent"));
-                    arguments[i] = convertValue(present, component.getGenericType(), sourcePath);
+                    arguments[i] = convertValue(present, component.getGenericType(), resolvedPath);
                 }
             }
             Constructor<O> constructor = recordType.getDeclaredConstructor(parameterTypes);
@@ -219,6 +223,9 @@ public final class MongoDocumentProjector {
             }
             if (raw instanceof Integer || raw instanceof Long || raw instanceof Short || raw instanceof Byte) {
                 return BigDecimal.valueOf(((Number) raw).longValue());
+            }
+            if (raw instanceof Float f) {
+                return new BigDecimal(Float.toString(f));
             }
             if (raw instanceof Number n) {
                 return BigDecimal.valueOf(n.doubleValue());
@@ -473,6 +480,9 @@ public final class MongoDocumentProjector {
             }
             return (short) val;
         }
+        if (raw instanceof Decimal128 d128) {
+            return d128.bigDecimalValue().shortValueExact();
+        }
         throw typeMismatch(path, raw, Short.class);
     }
 
@@ -486,6 +496,9 @@ public final class MongoDocumentProjector {
                 throw new IllegalArgumentException("Value out of byte range at '" + path + "': " + val);
             }
             return (byte) val;
+        }
+        if (raw instanceof Decimal128 d128) {
+            return d128.bigDecimalValue().byteValueExact();
         }
         throw typeMismatch(path, raw, Byte.class);
     }

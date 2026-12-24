@@ -353,6 +353,105 @@ class MongoQueryPlanAndProjectorTest {
         assertFalse(MongoQueryConnector.PROVIDER_ID.value().isBlank());
     }
 
+    @Test
+    void rejectsOperatorMapsNullInputsInvertedBetweenAndPathCollisions() {
+        MongoQueryPlan mapEqPlan = MongoQueryPlan.fromOne(
+            "find.one",
+            new MongoFindOneConfiguration(
+                "orders",
+                Optional.empty(),
+                Map.of("status", new MongoPredicate("eq", List.of(Map.of("$ne", "")))),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> mapEqPlan.buildFilter(new PrefixInput("x")));
+
+        MongoQueryPlan inputPlan = MongoQueryPlan.fromOne(
+            "find.one",
+            new MongoFindOneConfiguration(
+                "orders",
+                Optional.empty(),
+                Map.of("status", new MongoPredicate("eq", List.of("input.prefix"))),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> inputPlan.buildFilter(new PrefixInput(null)));
+
+        MongoQueryPlan invertedBetween = MongoQueryPlan.fromOne(
+            "find.one",
+            new MongoFindOneConfiguration(
+                "orders",
+                Optional.empty(),
+                Map.of("score", new MongoPredicate("between", List.of(100, 10))),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> invertedBetween.buildFilter(new PrefixInput("x")));
+
+        MongoQueryPlan emptyInputRef = MongoQueryPlan.fromOne(
+            "find.one",
+            new MongoFindOneConfiguration(
+                "orders",
+                Optional.empty(),
+                Map.of("status", new MongoPredicate("eq", List.of("input."))),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> emptyInputRef.buildFilter(new PrefixInput("x")));
+
+        assertThrows(IllegalArgumentException.class, () -> MongoQueryPlan.fromOne(
+            "find.one",
+            new MongoFindOneConfiguration(
+                "orders",
+                Optional.of("bad.db/name"),
+                Map.of(),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty())));
+
+        // Covered child orderBy path must be stripped from server-side projection to avoid MongoDB error 31249.
+        Map<String, String> orderBy = new LinkedHashMap<>();
+        orderBy.put("address.city", "asc");
+        orderBy.put("_id", "asc");
+        MongoQueryPlan projPlan = MongoQueryPlan.fromMany(
+            "find.many",
+            new MongoFindManyConfiguration(
+                "orders",
+                Optional.empty(),
+                Map.of(),
+                Optional.of(Map.of("address", "address")),
+                orderBy,
+                List.of("_id"),
+                Optional.empty()));
+        String projJson = projPlan.buildServerProjection().orElseThrow().toBsonDocument().toJson();
+        assertTrue(projJson.contains("\"address\": 1"), projJson);
+        assertFalse(projJson.contains("\"address.city\""), projJson);
+
+        // OrderingGuard: Decimal128 NaN, ObjectId vs String, and mixed numeric tie.
+        MongoQueryPlan tiePlan = MongoQueryPlan.fromMany(
+            "find.many",
+            new MongoFindManyConfiguration(
+                "scores", Optional.empty(), Map.of(), Optional.empty(),
+                Map.of("v", "asc"), List.of("v"), Optional.empty()));
+        MongoQueryPlan.OrderingGuard guard = tiePlan.orderingGuard();
+        guard.validateNext(new Document("v", Decimal128.NaN));
+        assertThrows(IllegalStateException.class, () -> guard.validateNext(new Document("v", Decimal128.NaN)));
+
+        MongoQueryPlan.OrderingGuard oidGuard = tiePlan.orderingGuard();
+        ObjectId oid = new ObjectId("507f1f77bcf86cd799439011");
+        oidGuard.validateNext(new Document("v", oid));
+        oidGuard.validateNext(new Document("v", oid.toHexString()));
+
+        MongoQueryPlan.OrderingGuard numGuard = tiePlan.orderingGuard();
+        numGuard.validateNext(new Document("v", 1));
+        assertThrows(IllegalStateException.class, () -> numGuard.validateNext(new Document("v", 1.0)));
+    }
+
     enum Status {
         ACTIVE,
         ARCHIVED

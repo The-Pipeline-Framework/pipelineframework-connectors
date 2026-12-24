@@ -81,7 +81,7 @@ public record MongoPredicate(String operator, List<Object> values) {
                 if (text.isBlank()) {
                     throw new IllegalArgumentException("MongoDB predicate " + operator + " values must not be blank");
                 }
-                normalized.add(text.trim());
+                normalized.add(text);
             } else {
                 normalized.add(value);
             }

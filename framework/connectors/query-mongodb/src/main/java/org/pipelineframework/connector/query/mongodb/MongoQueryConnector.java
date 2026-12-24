@@ -141,8 +141,8 @@ public final class MongoQueryConnector implements ConnectorProvider<Void> {
             if (configured.isPresent()) {
                 return configured.orElseThrow();
             }
-        } catch (RuntimeException ignored) {
-            // MicroProfile Config may not be bootstrapped in standalone test contexts.
+        } catch (RuntimeException failure) {
+            LOG.debugf(failure, "MicroProfile Config unavailable when resolving quarkus.mongodb.database");
         }
         throw new IllegalStateException(
             "No MongoDB database configured for connector mongodb.query; "

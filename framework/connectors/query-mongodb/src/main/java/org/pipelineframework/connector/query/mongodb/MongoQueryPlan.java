@@ -175,7 +175,24 @@ public final class MongoQueryPlan {
         }
         Set<String> included = new LinkedHashSet<>(projection.values());
         included.addAll(orderBy.keySet());
-        return Optional.of(Projections.include(List.copyOf(included)));
+        return Optional.of(Projections.include(removeCoveredChildPaths(included)));
+    }
+
+    private static List<String> removeCoveredChildPaths(Set<String> paths) {
+        List<String> result = new ArrayList<>(paths.size());
+        for (String candidate : paths) {
+            boolean covered = false;
+            for (String other : paths) {
+                if (!other.equals(candidate) && candidate.startsWith(other + ".")) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered) {
+                result.add(candidate);
+            }
+        }
+        return result;
     }
 
     public OrderingGuard orderingGuard() {
@@ -190,11 +207,16 @@ public final class MongoQueryPlan {
             case "gte" -> Filters.gte(fieldPath, resolveScalarValue(predicate.values().getFirst(), input));
             case "lt" -> Filters.lt(fieldPath, resolveScalarValue(predicate.values().getFirst(), input));
             case "lte" -> Filters.lte(fieldPath, resolveScalarValue(predicate.values().getFirst(), input));
-            case "between" -> Filters.and(
-                Filters.gte(fieldPath, resolveScalarValue(predicate.values().get(0), input)),
-                Filters.lte(fieldPath, resolveScalarValue(predicate.values().get(1), input)));
-            case "in" -> Filters.in(fieldPath, resolveCollectionValues(predicate.values(), input));
-            case "nin" -> Filters.nin(fieldPath, resolveCollectionValues(predicate.values(), input));
+            case "between" -> {
+                Object low = resolveScalarValue(predicate.values().get(0), input);
+                Object high = resolveScalarValue(predicate.values().get(1), input);
+                validateBetweenBounds(fieldPath, low, high);
+                yield Filters.and(
+                    Filters.gte(fieldPath, low),
+                    Filters.lte(fieldPath, high));
+            }
+            case "in" -> Filters.in(fieldPath, resolveCollectionValues(predicate.values(), input, fieldPath, "in"));
+            case "nin" -> Filters.nin(fieldPath, resolveCollectionValues(predicate.values(), input, fieldPath, "nin"));
             case "contains" -> Filters.eq(fieldPath, resolveScalarValue(predicate.values().getFirst(), input));
             case "prefix" -> {
                 Object resolved = resolveScalarValue(predicate.values().getFirst(), input);
@@ -221,34 +243,75 @@ public final class MongoQueryPlan {
 
     private Object resolveScalarValue(Object raw, Object input) {
         Object value = bindRawValue(raw, input);
-        return toBsonQueryValue(value);
+        Object bsonValue = toBsonQueryValue(value);
+        if (bsonValue == null) {
+            throw new IllegalArgumentException(
+                "MongoDB predicate value must not resolve to null or Optional.empty(); use 'exists' or 'isNull' (ADR-0016)");
+        }
+        if (bsonValue instanceof Map<?, ?> || bsonValue instanceof org.bson.BsonDocument
+            || bsonValue instanceof Collection<?> || bsonValue.getClass().isArray()) {
+            throw new IllegalArgumentException(
+                "MongoDB scalar predicate value must not be a document, map, or collection: "
+                    + bsonValue.getClass().getName());
+        }
+        return bsonValue;
     }
 
-    private List<Object> resolveCollectionValues(List<Object> rawValues, Object input) {
+    private List<Object> resolveCollectionValues(
+        List<Object> rawValues,
+        Object input,
+        String fieldPath,
+        String operator
+    ) {
         if (rawValues.size() == 1 && isInputReference(rawValues.getFirst())) {
             Object bound = bindRawValue(rawValues.getFirst(), input);
+            if (bound == null) {
+                throw new IllegalArgumentException(
+                    "MongoDB predicate '" + operator + "' on '" + fieldPath + "' must not bind to null or Optional.empty()");
+            }
             if (bound instanceof Collection<?> collection) {
+                if (collection.isEmpty()) {
+                    throw new IllegalArgumentException(
+                        "MongoDB predicate '" + operator + "' on '" + fieldPath + "' must not bind to an empty collection");
+                }
                 List<Object> items = new ArrayList<>(collection.size());
                 for (Object item : collection) {
-                    items.add(toBsonQueryValue(item));
+                    items.add(requireCollectionElement(item, fieldPath, operator));
                 }
                 return items;
             }
-            if (bound != null && bound.getClass().isArray()) {
+            if (bound.getClass().isArray()) {
                 int len = Array.getLength(bound);
+                if (len == 0) {
+                    throw new IllegalArgumentException(
+                        "MongoDB predicate '" + operator + "' on '" + fieldPath + "' must not bind to an empty array");
+                }
                 List<Object> items = new ArrayList<>(len);
                 for (int i = 0; i < len; i++) {
-                    items.add(toBsonQueryValue(Array.get(bound, i)));
+                    items.add(requireCollectionElement(Array.get(bound, i), fieldPath, operator));
                 }
                 return items;
             }
-            return List.of(toBsonQueryValue(bound));
+            return List.of(requireCollectionElement(bound, fieldPath, operator));
         }
         List<Object> items = new ArrayList<>(rawValues.size());
         for (Object raw : rawValues) {
-            items.add(toBsonQueryValue(bindRawValue(raw, input)));
+            items.add(requireCollectionElement(bindRawValue(raw, input), fieldPath, operator));
         }
         return items;
+    }
+
+    private static Object requireCollectionElement(Object raw, String fieldPath, String operator) {
+        Object bsonValue = toBsonQueryValue(raw);
+        if (bsonValue == null) {
+            throw new IllegalArgumentException(
+                "MongoDB predicate '" + operator + "' on '" + fieldPath + "' must not contain null or Optional.empty() elements");
+        }
+        if (bsonValue instanceof Map<?, ?> || bsonValue instanceof org.bson.BsonDocument) {
+            throw new IllegalArgumentException(
+                "MongoDB predicate '" + operator + "' on '" + fieldPath + "' must not contain document/map values");
+        }
+        return bsonValue;
     }
 
     private Object bindRawValue(Object raw, Object input) {
@@ -256,25 +319,52 @@ public final class MongoQueryPlan {
             return raw;
         }
         String path = ((String) raw).substring(INPUT_PREFIX.length());
-        return readInputProperty(input, path);
+        validateDottedPath(path, "mongodb input reference");
+        return readInputProperty(input, path).orElse(null);
     }
 
     private static boolean isInputReference(Object raw) {
         return raw instanceof String s && s.startsWith(INPUT_PREFIX);
     }
 
-    private static Object readInputProperty(Object root, String dottedPath) {
+    private static Optional<Object> readInputProperty(Object root, String dottedPath) {
         if (root == null) {
             throw new IllegalArgumentException("MongoDB query input must not be null when binding 'input." + dottedPath + "'");
         }
         Object current = root;
-        for (String segment : dottedPath.split("\\.")) {
+        for (String segment : dottedPath.split("\\.", -1)) {
             if (current == null) {
-                return null;
+                return Optional.empty();
+            }
+            if (current instanceof Optional<?> opt) {
+                if (opt.isEmpty()) {
+                    return Optional.empty();
+                }
+                current = opt.get();
             }
             current = readSingleProperty(current, segment);
         }
-        return current;
+        return Optional.ofNullable(current);
+    }
+
+    private static void validateBetweenBounds(String fieldPath, Object low, Object high) {
+        if (isBsonNumber(low) && isBsonNumber(high)) {
+            BigDecimal lowBd = toComparableBigDecimal(low);
+            BigDecimal highBd = toComparableBigDecimal(high);
+            if (lowBd != null && highBd != null && lowBd.compareTo(highBd) > 0) {
+                throw new IllegalArgumentException(
+                    "MongoDB predicate 'between' on '" + fieldPath + "' has inverted bounds: " + low + " > " + high);
+            }
+            return;
+        }
+        if (low.getClass().equals(high.getClass()) && low instanceof Comparable<?>) {
+            @SuppressWarnings("unchecked")
+            int cmp = ((Comparable<Object>) low).compareTo(high);
+            if (cmp > 0) {
+                throw new IllegalArgumentException(
+                    "MongoDB predicate 'between' on '" + fieldPath + "' has inverted bounds: " + low + " > " + high);
+            }
+        }
     }
 
     private static Object readSingleProperty(Object target, String name) {
@@ -300,35 +390,39 @@ public final class MongoQueryPlan {
     }
 
     static Object toBsonQueryValue(Object value) {
+        return toBsonQueryOptional(value).orElse(null);
+    }
+
+    private static Optional<Object> toBsonQueryOptional(Object value) {
         if (value == null) {
-            return null;
+            return Optional.empty();
         }
         if (value instanceof Optional<?> opt) {
-            return opt.map(MongoQueryPlan::toBsonQueryValue).orElse(null);
+            return opt.flatMap(MongoQueryPlan::toBsonQueryOptional);
         }
         if (value instanceof BigDecimal bd) {
-            return new Decimal128(bd);
+            return Optional.of(new Decimal128(bd));
         }
         if (value instanceof Instant instant) {
-            return Date.from(instant);
+            return Optional.of(Date.from(instant));
         }
         if (value instanceof LocalDate
             || value instanceof LocalDateTime
             || value instanceof OffsetDateTime
             || value instanceof UUID
             || value instanceof Path) {
-            return value.toString();
+            return Optional.of(value.toString());
         }
         if (value instanceof Currency currency) {
-            return currency.getCurrencyCode();
+            return Optional.of(currency.getCurrencyCode());
         }
         if (value instanceof Enum<?> enumValue) {
-            return enumValue.name();
+            return Optional.of(enumValue.name());
         }
         if (value instanceof byte[] bytes) {
-            return new Binary(bytes);
+            return Optional.of(new Binary(bytes));
         }
-        return value;
+        return Optional.of(value);
     }
 
     private static String escapeRegexLiteral(String text) {
@@ -347,8 +441,15 @@ public final class MongoQueryPlan {
         return trimmed;
     }
 
+    private static final Pattern INVALID_DB_CHARS = Pattern.compile("[/\\\\.\"$*<>:|?\\s\\x00]");
+
     private static Optional<String> normalizeDatabase(Optional<String> database) {
-        return database.map(String::trim).filter(v -> !v.isBlank());
+        return database.map(String::trim).filter(v -> !v.isBlank()).map(name -> {
+            if (name.length() > 63 || INVALID_DB_CHARS.matcher(name).find()) {
+                throw new IllegalArgumentException("Invalid MongoDB database name '" + name + "'");
+            }
+            return name;
+        });
     }
 
     private static void validateCommon(
@@ -454,16 +555,71 @@ public final class MongoQueryPlan {
             if (left == null || right == null) {
                 return false;
             }
-            if (left instanceof Decimal128 d1 && right instanceof Decimal128 d2) {
-                return d1.bigDecimalValue().compareTo(d2.bigDecimalValue()) == 0;
+            if (isBsonNumber(left) && isBsonNumber(right)) {
+                if (left instanceof Decimal128 d1 && right instanceof Decimal128 d2) {
+                    if (d1.isNaN() && d2.isNaN()) {
+                        return true;
+                    }
+                    if (d1.isInfinite() || d2.isInfinite()) {
+                        return d1.isInfinite() && d2.isInfinite() && d1.isNegative() == d2.isNegative();
+                    }
+                    if (d1.isNaN() || d2.isNaN()) {
+                        return false;
+                    }
+                    return d1.bigDecimalValue().compareTo(d2.bigDecimalValue()) == 0;
+                }
+                if (left instanceof Double d1 && right instanceof Double d2) {
+                    if (d1.isNaN() && d2.isNaN()) {
+                        return true;
+                    }
+                    return Double.compare(d1, d2) == 0;
+                }
+                BigDecimal lbd = toComparableBigDecimal(left);
+                BigDecimal rbd = toComparableBigDecimal(right);
+                if (lbd != null && rbd != null) {
+                    return lbd.compareTo(rbd) == 0;
+                }
+                return Objects.equals(left, right);
             }
             if (left instanceof Binary b1 && right instanceof Binary b2) {
                 return b1.getType() == b2.getType() && Arrays.equals(b1.getData(), b2.getData());
             }
-            if (left instanceof ObjectId || right instanceof ObjectId) {
-                return left.toString().equals(right.toString());
+            if (left instanceof ObjectId o1 && right instanceof ObjectId o2) {
+                return o1.equals(o2);
             }
             return Objects.equals(left, right);
         }
+    }
+
+    private static boolean isBsonNumber(Object value) {
+        return value instanceof Number || value instanceof Decimal128;
+    }
+
+    private static BigDecimal toComparableBigDecimal(Object value) {
+        if (value instanceof Decimal128 d) {
+            if (d.isNaN() || d.isInfinite()) {
+                return null;
+            }
+            return d.bigDecimalValue();
+        }
+        if (value instanceof BigDecimal bd) {
+            return bd;
+        }
+        if (value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte) {
+            return BigDecimal.valueOf(((Number) value).longValue());
+        }
+        if (value instanceof Double d) {
+            if (d.isNaN() || d.isInfinite()) {
+                return null;
+            }
+            return BigDecimal.valueOf(d);
+        }
+        if (value instanceof Float f) {
+            if (f.isNaN() || f.isInfinite()) {
+                return null;
+            }
+            return new BigDecimal(Float.toString(f));
+        }
+        return null;
     }
 }
