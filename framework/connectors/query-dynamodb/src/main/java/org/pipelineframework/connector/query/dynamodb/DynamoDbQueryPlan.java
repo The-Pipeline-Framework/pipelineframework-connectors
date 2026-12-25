@@ -336,8 +336,8 @@ public final class DynamoDbQueryPlan {
             }
         }
         if (includeLookupKeyForExistence && !getItemKey.isEmpty()) {
-            // Preserve item existence even when all projected optional attributes are absent.
-            included.add(getItemKey.keySet().iterator().next());
+            // Preserve item existence deterministically even when all projected optional attributes are absent.
+            getItemKey.keySet().stream().sorted().forEach(included::add);
         }
         included.addAll(uniqueBy);
         List<String> nonOverlapping = removeCoveredChildPaths(included);
