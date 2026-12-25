@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -341,7 +342,10 @@ class DynamoDbQueryConnectorIT {
         assertThrows(
             IllegalStateException.class,
             () -> Multi.createFrom().publisher(failingStream.rows()).collect().asList().await().atMost(TIMEOUT));
-        assertTrue(failingStream.termination().toCompletableFuture().isCompletedExceptionally());
+        ExecutionException termError = assertThrows(
+            ExecutionException.class,
+            () -> failingStream.termination().toCompletableFuture().get(15, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, termError.getCause());
     }
 
     @Test
