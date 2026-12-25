@@ -119,7 +119,8 @@ public final class DynamoDbItemProjector {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static Object convertValue(AttributeValue attr, Type targetType, String path) {
-        Class<?> rawClass = rawClassOf(targetType);
+        Type effectiveType = resolveWildcardTarget(targetType, path);
+        Class<?> rawClass = rawClassOf(effectiveType);
         if (rawClass == AttributeValue.class) {
             return attr;
         }
@@ -127,7 +128,7 @@ public final class DynamoDbItemProjector {
             return toPlainObject(attr);
         }
         if (rawClass == Optional.class) {
-            Type inner = singleTypeArgument(targetType).orElse(Object.class);
+            Type inner = singleTypeArgument(effectiveType).orElse(Object.class);
             return Optional.of(convertValue(attr, inner, path));
         }
         if (rawClass.isRecord()) {
@@ -142,13 +143,13 @@ public final class DynamoDbItemProjector {
             return projectRecord(attr.m(), rawClass, Map.of());
         }
         if (List.class.isAssignableFrom(rawClass) || Collection.class == rawClass) {
-            return convertList(attr, targetType, path);
+            return convertList(attr, effectiveType, path);
         }
         if (Set.class.isAssignableFrom(rawClass)) {
-            return convertSet(attr, targetType, path);
+            return convertSet(attr, effectiveType, path);
         }
         if (Map.class.isAssignableFrom(rawClass)) {
-            return convertMap(attr, targetType, path);
+            return convertMap(attr, effectiveType, path);
         }
         if (rawClass == String.class) {
             if (attr.s() != null) {
@@ -175,10 +176,10 @@ public final class DynamoDbItemProjector {
             return toBigDecimal(attr, path, rawClass).byteValueExact();
         }
         if (rawClass == double.class || rawClass == Double.class) {
-            return Double.parseDouble(requireNumberString(attr, path, rawClass));
+            return toFiniteDouble(attr, path, rawClass);
         }
         if (rawClass == float.class || rawClass == Float.class) {
-            return Float.parseFloat(requireNumberString(attr, path, rawClass));
+            return toFiniteFloat(attr, path, rawClass);
         }
         if (rawClass == BigDecimal.class) {
             if (attr.n() != null) {
@@ -453,6 +454,42 @@ public final class DynamoDbItemProjector {
         return attr.n();
     }
 
+    private static double toFiniteDouble(AttributeValue attr, String path, Class<?> expected) {
+        String numStr = requireNumberString(attr, path, expected);
+        BigDecimal bd = new BigDecimal(numStr);
+        double parsed = bd.doubleValue();
+        if (!Double.isFinite(parsed) || (bd.signum() != 0 && parsed == 0.0d)) {
+            throw new IllegalArgumentException(
+                "DynamoDB numeric attribute '" + numStr + "' at '" + path + "' is outside usable Double range");
+        }
+        return parsed;
+    }
+
+    private static float toFiniteFloat(AttributeValue attr, String path, Class<?> expected) {
+        String numStr = requireNumberString(attr, path, expected);
+        BigDecimal bd = new BigDecimal(numStr);
+        float parsed = bd.floatValue();
+        if (!Float.isFinite(parsed) || (bd.signum() != 0 && parsed == 0.0f)) {
+            throw new IllegalArgumentException(
+                "DynamoDB numeric attribute '" + numStr + "' at '" + path + "' is outside usable Float range");
+        }
+        return parsed;
+    }
+
+    private static Type resolveWildcardTarget(Type type, String path) {
+        if (type instanceof WildcardType wt) {
+            if (wt.getLowerBounds().length > 0) {
+                throw new IllegalArgumentException(
+                    "DynamoDB query projection at '" + path + "' does not support lower-bounded wildcard '"
+                        + wt.getTypeName() + "'");
+            }
+            if (wt.getUpperBounds().length == 1) {
+                return wt.getUpperBounds()[0];
+            }
+        }
+        return type;
+    }
+
     private static BigDecimal toBigDecimal(AttributeValue attr, String path, Class<?> expected) {
         return new BigDecimal(requireNumberString(attr, path, expected));
     }
@@ -470,6 +507,9 @@ public final class DynamoDbItemProjector {
         }
         if (type instanceof ParameterizedType pt && pt.getRawType() instanceof Class<?> raw) {
             return raw;
+        }
+        if (type instanceof WildcardType wt && wt.getLowerBounds().length == 0 && wt.getUpperBounds().length == 1) {
+            return rawClassOf(wt.getUpperBounds()[0]);
         }
         return Object.class;
     }

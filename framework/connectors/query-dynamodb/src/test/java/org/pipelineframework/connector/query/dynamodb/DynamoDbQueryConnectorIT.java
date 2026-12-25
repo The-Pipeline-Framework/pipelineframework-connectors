@@ -100,6 +100,12 @@ class DynamoDbQueryConnectorIT {
     ) {
     }
 
+    record OptionalOnlyView(Optional<String> memo) {
+    }
+
+    record BinaryPrefixLookup(String pk, byte[] binPrefix) {
+    }
+
     @BeforeAll
     static void startLocalStack() {
         localstack = new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
@@ -519,6 +525,105 @@ class DynamoDbQueryConnectorIT {
         assertEquals(List.of("a-1", "a-2", "a-3"), retried.stream().map(OrderView::id).toList());
 
         registry.stop(ConnectorRuntimeContext.empty()).toCompletableFuture().get(15, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void multiPageOver1MbWithFilterAndLimitPlusUtf8BinaryAndOptionalOnlyGetItem() throws Exception {
+        // 1. Real >1 MB pagination: 12 items x ~150 KB (~1.8 MB total) with middle items excluded by filter
+        String bigPad = "x".repeat(150_000);
+        for (int i = 1; i <= 12; i++) {
+            String sk = String.format("p#%02d", i);
+            boolean keep = (i <= 2) || (i >= 10);
+            putItem(Map.of(
+                "pk", AttributeValue.fromS("big-partition"),
+                "sk", AttributeValue.fromS(sk),
+                "id", AttributeValue.fromS("big-" + i),
+                "status", AttributeValue.fromS(keep ? "KEEP" : "SKIP"),
+                "amount", AttributeValue.fromN(Integer.toString(i)),
+                "address", AttributeValue.fromM(Map.of("city", AttributeValue.fromS("Madrid"))),
+                "padding", AttributeValue.fromS(bigPad)));
+        }
+
+        StreamingQueryOperation<Object, DynamoDbQueryPartitionConfiguration, Object> queryPartition =
+            queryPartitionOperation();
+        DynamoDbQueryPartitionConfiguration multiPageCfg = new DynamoDbQueryPartitionConfiguration(
+            Optional.of(tableName),
+            Optional.empty(),
+            Map.of("pk", "big-partition"),
+            Optional.empty(),
+            Optional.of(Map.of("status", new DynamoDbPredicate("eq", List.of("KEEP")))),
+            Optional.of(Map.of("city", "address.city")),
+            Optional.of(true),
+            Optional.of(true),
+            List.of("pk", "sk"),
+            Optional.of(4));
+
+        QueryStream<Object> multiPageStream = queryPartition.query(new QueryInvocation<>(
+            Map.of(), multiPageCfg, cast(OrderView.class), ConnectorExecutionContext.empty()));
+        List<OrderView> multiPageRows = Multi.createFrom().publisher(multiPageStream.rows())
+            .map(OrderView.class::cast)
+            .collect().asList().await().atMost(TIMEOUT);
+        multiPageStream.termination().toCompletableFuture().get(15, TimeUnit.SECONDS);
+        assertEquals(List.of("big-1", "big-2", "big-10", "big-11"),
+            multiPageRows.stream().map(OrderView::id).toList());
+
+        // 2. Live UTF-8 byte-order between (U+E000 .. U+10000) and binary beginsWith filter
+        byte[] binMatch = new byte[] { (byte) 0x80, 0x00, 0x01 };
+        byte[] binOther = new byte[] { 0x7F, 0x00, 0x01 };
+        putItem(Map.of(
+            "pk", AttributeValue.fromS("utf8-bin"),
+            "sk", AttributeValue.fromS("\uE000"),
+            "id", AttributeValue.fromS("u-low"),
+            "status", AttributeValue.fromS("OK"),
+            "amount", AttributeValue.fromN("1"),
+            "address", AttributeValue.fromM(Map.of("city", AttributeValue.fromS("A"))),
+            "token", AttributeValue.fromB(software.amazon.awssdk.core.SdkBytes.fromByteArray(binMatch))));
+        putItem(Map.of(
+            "pk", AttributeValue.fromS("utf8-bin"),
+            "sk", AttributeValue.fromS("\uD800\uDC00"),
+            "id", AttributeValue.fromS("u-high"),
+            "status", AttributeValue.fromS("OK"),
+            "amount", AttributeValue.fromN("2"),
+            "address", AttributeValue.fromM(Map.of("city", AttributeValue.fromS("B"))),
+            "token", AttributeValue.fromB(software.amazon.awssdk.core.SdkBytes.fromByteArray(binOther))));
+
+        DynamoDbQueryPartitionConfiguration utf8BinCfg = new DynamoDbQueryPartitionConfiguration(
+            Optional.of(tableName),
+            Optional.empty(),
+            Map.of("pk", "input.pk"),
+            Optional.of(Map.of("sk", new DynamoDbPredicate("between", List.of("\uE000", "\uD800\uDC00")))),
+            Optional.of(Map.of("token", new DynamoDbPredicate("beginsWith", List.of("input.binPrefix")))),
+            Optional.of(Map.of("city", "address.city")),
+            Optional.of(true),
+            Optional.of(true),
+            List.of("pk", "sk"),
+            Optional.empty());
+
+        QueryStream<Object> utf8BinStream = queryPartition.query(new QueryInvocation<>(
+            new BinaryPrefixLookup("utf8-bin", new byte[] { (byte) 0x80, 0x00 }),
+            utf8BinCfg,
+            cast(OrderView.class),
+            ConnectorExecutionContext.empty()));
+        List<OrderView> utf8BinRows = Multi.createFrom().publisher(utf8BinStream.rows())
+            .map(OrderView.class::cast)
+            .collect().asList().await().atMost(TIMEOUT);
+        utf8BinStream.termination().toCompletableFuture().get(15, TimeUnit.SECONDS);
+        assertEquals(List.of("u-low"), utf8BinRows.stream().map(OrderView::id).toList());
+
+        // 3. Live get.item on item whose only projected optional attribute is absent -> Found(Optional.empty())
+        putItem(Map.of(
+            "pk", AttributeValue.fromS("opt-only#1"),
+            "sk", AttributeValue.fromS("opt-only#1")));
+        DynamoDbGetItemConfiguration optOnlyCfg = new DynamoDbGetItemConfiguration(
+            Optional.of(tableName),
+            Map.of("pk", "opt-only#1", "sk", "opt-only#1"),
+            Optional.of(Map.of("memo", "details.memo")),
+            Optional.of(true));
+        QueryOutcome<Object> optOutcome = getItemOperation().query(new QueryInvocation<>(
+            Map.of(), optOnlyCfg, cast(OptionalOnlyView.class), ConnectorExecutionContext.empty()))
+            .toCompletableFuture().get(15, TimeUnit.SECONDS);
+        assertEquals(new OptionalOnlyView(Optional.empty()),
+            assertInstanceOf(QueryOutcome.Found.class, optOutcome).output());
     }
 
     private void putItem(Map<String, AttributeValue> item) {

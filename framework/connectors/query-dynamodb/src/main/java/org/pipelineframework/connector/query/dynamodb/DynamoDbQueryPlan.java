@@ -4,6 +4,7 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -189,6 +190,28 @@ public final class DynamoDbQueryPlan {
         for (String path : configuration.uniqueBy()) {
             uniqueBy.add(validateDottedPath(path, "dynamodb.uniqueBy"));
         }
+        if (indexName.isPresent()) {
+            // On a GSI, DynamoDB sorts strictly by index keys (partitionKey + index sort key).
+            // Require uniqueBy to anchor on the index partition key and, when sortCondition names
+            // the index sort key, forbid non-index attributes that would mask non-deterministic GSI ties.
+            if (!uniqueBy.contains(partitionKey)) {
+                throw new IllegalArgumentException(
+                    "query dynamodb.uniqueBy on index '" + indexName.orElseThrow()
+                        + "' must include the index partition key '" + partitionKey
+                        + "' (do not substitute base-table keys to mask GSI ties; ADR-0019)");
+            }
+            if (sortKey.isPresent()) {
+                Set<String> indexKeys = Set.of(partitionKey, sortKey.orElseThrow());
+                for (String path : uniqueBy) {
+                    if (!indexKeys.contains(path)) {
+                        throw new IllegalArgumentException(
+                            "query dynamodb.uniqueBy on index '" + indexName.orElseThrow()
+                                + "' must reference only index key attributes " + indexKeys
+                                + " (found '" + path + "'); non-index attributes cannot make GSI ties deterministic (ADR-0019)");
+                    }
+                }
+            }
+        }
 
         Optional<Integer> limit = configuration.limit();
         if (limit.isPresent() && limit.orElseThrow() <= 0) {
@@ -244,7 +267,7 @@ public final class DynamoDbQueryPlan {
             .tableName(tableName)
             .key(keyMap)
             .consistentRead(consistentRead);
-        Optional<String> projExpr = buildProjectionExpression(outputType, expr);
+        Optional<String> projExpr = buildProjectionExpression(outputType, expr, true);
         projExpr.ifPresent(builder::projectionExpression);
         if (!expr.names().isEmpty()) {
             builder.expressionAttributeNames(expr.names());
@@ -263,7 +286,7 @@ public final class DynamoDbQueryPlan {
 
         if (sortCondition.isPresent()) {
             String skName = sortKey.orElseThrow();
-            keyCond.append(" AND ").append(renderPredicate(skName, sortCondition.orElseThrow(), input, expr));
+            keyCond.append(" AND ").append(renderPredicate(skName, sortCondition.orElseThrow(), input, expr, true));
         }
 
         QueryRequest.Builder builder = QueryRequest.builder()
@@ -277,7 +300,7 @@ public final class DynamoDbQueryPlan {
         if (!filter.isEmpty()) {
             List<String> clauses = new ArrayList<>(filter.size());
             for (Map.Entry<String, DynamoDbPredicate> entry : filter.entrySet()) {
-                clauses.add(renderPredicate(entry.getKey(), entry.getValue(), input, expr));
+                clauses.add(renderPredicate(entry.getKey(), entry.getValue(), input, expr, false));
             }
             builder.filterExpression(String.join(" AND ", clauses));
         } else if (limit.isPresent()) {
@@ -285,7 +308,7 @@ public final class DynamoDbQueryPlan {
             builder.limit(limit.orElseThrow());
         }
 
-        buildProjectionExpression(outputType, expr).ifPresent(builder::projectionExpression);
+        buildProjectionExpression(outputType, expr, false).ifPresent(builder::projectionExpression);
         if (!expr.names().isEmpty()) {
             builder.expressionAttributeNames(expr.names());
         }
@@ -295,7 +318,11 @@ public final class DynamoDbQueryPlan {
         return builder.build();
     }
 
-    Optional<String> buildProjectionExpression(Class<?> outputType, ExpressionBuilder expr) {
+    Optional<String> buildProjectionExpression(
+        Class<?> outputType,
+        ExpressionBuilder expr,
+        boolean includeLookupKeyForExistence
+    ) {
         if (projection.isEmpty()) {
             return Optional.empty();
         }
@@ -307,6 +334,10 @@ public final class DynamoDbQueryPlan {
                     included.add(name);
                 }
             }
+        }
+        if (includeLookupKeyForExistence && !getItemKey.isEmpty()) {
+            // Preserve item existence even when all projected optional attributes are absent.
+            included.add(getItemKey.keySet().iterator().next());
         }
         included.addAll(uniqueBy);
         List<String> nonOverlapping = removeCoveredChildPaths(included);
@@ -338,16 +369,17 @@ public final class DynamoDbQueryPlan {
         String fieldPath,
         DynamoDbPredicate predicate,
         Object input,
-        ExpressionBuilder expr
+        ExpressionBuilder expr,
+        boolean keyCondition
     ) {
         String nameRef = expr.path(fieldPath);
         return switch (predicate.operator()) {
-            case "eq" -> nameRef + " = " + expr.value(resolveScalarValue(fieldPath, predicate.values().getFirst(), input));
+            case "eq" -> nameRef + " = " + expr.value(resolvePredicateValue(fieldPath, predicate.values().getFirst(), input, keyCondition));
             case "ne" -> nameRef + " <> " + expr.value(resolveScalarValue(fieldPath, predicate.values().getFirst(), input));
-            case "lt" -> nameRef + " < " + expr.value(resolveScalarValue(fieldPath, predicate.values().getFirst(), input));
-            case "lte" -> nameRef + " <= " + expr.value(resolveScalarValue(fieldPath, predicate.values().getFirst(), input));
-            case "gt" -> nameRef + " > " + expr.value(resolveScalarValue(fieldPath, predicate.values().getFirst(), input));
-            case "gte" -> nameRef + " >= " + expr.value(resolveScalarValue(fieldPath, predicate.values().getFirst(), input));
+            case "lt" -> nameRef + " < " + expr.value(resolvePredicateValue(fieldPath, predicate.values().getFirst(), input, keyCondition));
+            case "lte" -> nameRef + " <= " + expr.value(resolvePredicateValue(fieldPath, predicate.values().getFirst(), input, keyCondition));
+            case "gt" -> nameRef + " > " + expr.value(resolvePredicateValue(fieldPath, predicate.values().getFirst(), input, keyCondition));
+            case "gte" -> nameRef + " >= " + expr.value(resolvePredicateValue(fieldPath, predicate.values().getFirst(), input, keyCondition));
             case "between" -> {
                 AttributeValue low = resolveScalarValue(fieldPath, predicate.values().get(0), input);
                 AttributeValue high = resolveScalarValue(fieldPath, predicate.values().get(1), input);
@@ -356,9 +388,9 @@ public final class DynamoDbQueryPlan {
             }
             case "beginsWith" -> {
                 AttributeValue prefix = resolveScalarValue(fieldPath, predicate.values().getFirst(), input);
-                if (prefix.s() == null) {
+                if (prefix.s() == null && prefix.b() == null) {
                     throw new IllegalArgumentException(
-                        "DynamoDB predicate 'beginsWith' on '" + fieldPath + "' requires a String value");
+                        "DynamoDB predicate 'beginsWith' on '" + fieldPath + "' requires a String or Binary value");
                 }
                 yield "begins_with(" + nameRef + ", " + expr.value(prefix) + ")";
             }
@@ -394,6 +426,17 @@ public final class DynamoDbQueryPlan {
             }
             default -> throw new IllegalArgumentException("Unsupported DynamoDB predicate: " + predicate.operator());
         };
+    }
+
+    private AttributeValue resolvePredicateValue(
+        String fieldPath,
+        Object raw,
+        Object input,
+        boolean keyCondition
+    ) {
+        return keyCondition
+            ? resolveKeyAttributeValue(fieldPath, raw, input)
+            : resolveScalarValue(fieldPath, raw, input);
     }
 
     private AttributeValue resolveKeyAttributeValue(String keyName, Object raw, Object input) {
@@ -533,7 +576,10 @@ public final class DynamoDbQueryPlan {
 
     private static void validateBetweenBounds(String fieldPath, AttributeValue low, AttributeValue high) {
         if (low.s() != null && high.s() != null) {
-            if (low.s().compareTo(high.s()) > 0) {
+            // DynamoDB orders String attributes by unsigned UTF-8 byte sequence, not UTF-16 code units.
+            if (Arrays.compareUnsigned(
+                low.s().getBytes(StandardCharsets.UTF_8),
+                high.s().getBytes(StandardCharsets.UTF_8)) > 0) {
                 throw new IllegalArgumentException(
                     "DynamoDB predicate 'between' on '" + fieldPath + "' has inverted String bounds");
             }
@@ -598,6 +644,11 @@ public final class DynamoDbQueryPlan {
             try {
                 Method method = type.getMethod(candidate);
                 if (method.getParameterCount() == 0 && method.getReturnType() != void.class) {
+                    if (!method.trySetAccessible()) {
+                        throw new IllegalStateException(
+                            "Input accessor '" + candidate + "' on '" + type.getName()
+                                + "' is not accessible for DynamoDB query binding");
+                    }
                     return method.invoke(target);
                 }
             } catch (NoSuchMethodException ignored) {
