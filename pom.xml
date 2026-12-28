@@ -39,7 +39,7 @@
         <pipelineframework.runtime.version>27.1.1-SNAPSHOT</pipelineframework.runtime.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>21</maven.compiler.source><maven.compiler.target>21</maven.compiler.target>
-        <mapstruct.version>1.6.3</mapstruct.version><enablePreview>true</enablePreview>
+        <mapstruct.version>1.6.3</mapstruct.version><lombok.version>1.18.48</lombok.version>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
         <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id><quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
         <version.jandex>3.5.0</version.jandex><spotless.plugin.version>2.44.0</spotless.plugin.version>
@@ -75,11 +75,11 @@
 
     <build>
         <pluginManagement><plugins>
-            <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.0</version><configuration><source>21</source><target>21</target><release>21</release><enablePreview>true</enablePreview><annotationProcessorPaths><path><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>1.18.36</version></path><path><groupId>org.mapstruct</groupId><artifactId>mapstruct-processor</artifactId><version>${mapstruct.version}</version></path><path><groupId>io.quarkus</groupId><artifactId>quarkus-extension-processor</artifactId><version>${quarkus.platform.version}</version></path></annotationProcessorPaths></configuration></plugin>
-            <plugin><groupId>io.quarkus</groupId><artifactId>quarkus-maven-plugin</artifactId><version>${quarkus.platform.version}</version><extensions>true</extensions><configuration><jvmArgs>--enable-preview</jvmArgs></configuration></plugin>
+            <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.0</version><configuration><source>21</source><target>21</target><release>21</release><annotationProcessorPaths><path><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>${lombok.version}</version></path><path><groupId>org.mapstruct</groupId><artifactId>mapstruct-processor</artifactId><version>${mapstruct.version}</version></path><path><groupId>io.quarkus</groupId><artifactId>quarkus-extension-processor</artifactId><version>${quarkus.platform.version}</version></path></annotationProcessorPaths></configuration></plugin>
+            <plugin><groupId>io.quarkus</groupId><artifactId>quarkus-maven-plugin</artifactId><version>${quarkus.platform.version}</version><extensions>true</extensions></plugin>
             <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version></plugin>
             <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-deploy-plugin</artifactId><version>3.1.4</version></plugin>
-            <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.1</version><dependencies><dependency><groupId>org.ow2.asm</groupId><artifactId>asm</artifactId><version>9.5</version></dependency><dependency><groupId>org.mockito</groupId><artifactId>mockito-core</artifactId><version>${mockito.version}</version></dependency></dependencies><configuration><useSystemClassLoader>true</useSystemClassLoader><skip>${skipUnitTests}</skip><skipTests>${skipTests}</skipTests><forkCount>1</forkCount><reuseForks>true</reuseForks><systemPropertyVariables><java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager></systemPropertyVariables><argLine>@{argLine} ${surefireArgLine} -javaagent:${settings.localRepository}/org/mockito/mockito-core/${mockito.version}/mockito-core-${mockito.version}.jar --enable-preview -XX:+EnableDynamicAgentLoading</argLine></configuration></plugin>
+            <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.1</version><dependencies><dependency><groupId>org.ow2.asm</groupId><artifactId>asm</artifactId><version>9.5</version></dependency><dependency><groupId>org.mockito</groupId><artifactId>mockito-core</artifactId><version>${mockito.version}</version></dependency></dependencies><configuration><useSystemClassLoader>true</useSystemClassLoader><skip>${skipUnitTests}</skip><skipTests>${skipTests}</skipTests><forkCount>1</forkCount><reuseForks>true</reuseForks><systemPropertyVariables><java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager></systemPropertyVariables><argLine>@{argLine} ${surefireArgLine} -javaagent:${settings.localRepository}/org/mockito/mockito-core/${mockito.version}/mockito-core-${mockito.version}.jar -XX:+EnableDynamicAgentLoading</argLine></configuration></plugin>
             <plugin><groupId>com.diffplug.spotless</groupId><artifactId>spotless-maven-plugin</artifactId><version>${spotless.plugin.version}</version><configuration><java><removeUnusedImports /><formatAnnotations /><endWithNewline /></java><formats><format><includes><include>src/main/**/*.java</include><include>src/test/**/*.java</include></includes></format></formats></configuration><executions><execution><id>spotless-check</id><phase>package</phase><goals><goal>check</goal></goals></execution></executions></plugin>
             <plugin><groupId>io.smallrye</groupId><artifactId>jandex-maven-plugin</artifactId><version>${version.jandex}</version><executions><execution><id>make-index</id><goals><goal>jandex</goal></goals></execution></executions></plugin>
             <plugin><groupId>io.quarkus</groupId><artifactId>quarkus-extension-maven-plugin</artifactId><version>${quarkus.platform.version}</version></plugin>
@@ -88,7 +88,7 @@
             <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId></plugin>
             <plugin><groupId>com.diffplug.spotless</groupId><artifactId>spotless-maven-plugin</artifactId></plugin>
             <plugin>
-                <groupId>org.jacoco</groupId><artifactId>jacoco-maven-plugin</artifactId><version>0.8.13</version>
+                <groupId>org.jacoco</groupId><artifactId>jacoco-maven-plugin</artifactId><version>0.8.14</version>
                 <configuration>
                     <excludes><exclude>**/*MapperImpl.class</exclude></excludes>
                 </configuration>
